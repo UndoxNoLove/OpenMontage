@@ -541,9 +541,11 @@ class VideoCompose(BaseTool):
         inputs["subtitle_style"] = resolved_sub_style
 
         ed_subs = edit_decisions.get("subtitles", {})
-        # Honour subtitles.enabled like the render paths do: a subtitle file can
-        # be listed (e.g. as a sidecar for platform closed captions) without
-        # being burned in. An explicit subtitle_path input still burns.
+        # Honour an explicit subtitles.enabled=false: a subtitle file can be listed
+        # (e.g. as a sidecar for platform closed captions) without being burned in.
+        # Unlike the render paths, which burn only when `enabled` is truthy, compose
+        # keeps its old default and still burns when `enabled` is missing. An
+        # explicit subtitle_path input always burns.
         if ed_subs.get("source") and not subtitle_path and ed_subs.get("enabled", True) is not False:
             subtitle_path = ed_subs["source"]
 

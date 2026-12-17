@@ -99,3 +99,12 @@ def test_ass_colors_pass_through():
 def test_bad_color_is_still_sanitised():
     s = VideoCompose._build_subtitle_style({"primary_color": "#FFF'x"})
     assert "'" not in s
+
+
+def test_schema_hex_fields_reach_force_style_as_ass():
+    """End to end from the schema's flat hex fields: white text, translucent black box."""
+    ed = {"subtitles": {"style": "sentence", "color": "#FFFFFF", "background": "#00000088"}}
+    s = VideoCompose._build_subtitle_style(VideoCompose._resolve_subtitle_style(None, ed, None))
+    assert "PrimaryColour=&H00FFFFFF" in s
+    assert "BackColour=&H77000000" in s
+    assert "#" not in s
