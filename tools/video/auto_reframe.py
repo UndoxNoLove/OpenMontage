@@ -195,6 +195,7 @@ class AutoReframe(BaseTool):
                 input_path, output_path, crop_x, crop_y,
                 target_w, target_h, out_w, out_h,
                 src_fps, codec, crf,
+                timestamps=[f.get("timestamp_seconds") for f in face_data],
             )
         else:
             # Static crop
@@ -460,8 +461,14 @@ class AutoReframe(BaseTool):
         out_w: int, out_h: int,
         fps: float,
         codec: str, crf: int,
+        timestamps: list[float | None] | None = None,
     ) -> ToolResult:
         """Render with dynamic crop positions that follow the face.
+
+        ``timestamps`` are the source times of each crop position (the face
+        detections' ``timestamp_seconds``). Detections are sparse — frames with
+        no face are skipped — so positions must be placed at their real times;
+        spacing them evenly drifts the crop out of sync with the video.
 
         Uses FFmpeg's sendcmd filter to update crop position over time.
         For simplicity and reliability, we interpolate between key positions
@@ -491,9 +498,14 @@ class AutoReframe(BaseTool):
         # The face data was sampled at sample_fps intervals
         sample_interval = 1.0 / (fps / max(1, int(fps / 5)))  # Approximate
 
+        use_real_times = (
+            timestamps is not None
+            and len(timestamps) == len(crop_xs)
+            and all(isinstance(t, (int, float)) for t in timestamps)
+        )
         lines = []
         for i, (cx, cy) in enumerate(zip(crop_xs, crop_ys)):
-            ts = i * sample_interval
+            ts = float(timestamps[i]) if use_real_times else i * sample_interval
             lines.append(f"{ts:.3f} [enter] crop x {cx};")
             lines.append(f"{ts:.3f} [enter] crop y {cy};")
 
