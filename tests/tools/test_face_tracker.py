@@ -91,7 +91,7 @@ def test_mediapipe_tasks_api_is_used_when_solutions_missing(tmp_path, monkeypatc
 
     assert result.success
     assert result.data["method"] == "mediapipe_tasks"
-    track_tasks.assert_called_once_with(input_path, 5, 0.5)
+    track_tasks.assert_called_once_with(input_path, 5, 0.5, max_faces=1)
     track_opencv.assert_not_called()
     track_mediapipe.assert_not_called()
 

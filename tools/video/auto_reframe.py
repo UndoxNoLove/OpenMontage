@@ -109,6 +109,37 @@ class AutoReframe(BaseTool):
                 "default": 5,
                 "description": "Face detection sample rate (only used if no face_tracking_json)",
             },
+            "framing_mode": {
+                "type": "string",
+                "enum": ["single", "group"],
+                "default": "single",
+                "description": (
+                    "single: follow the most confident face (historical behaviour). "
+                    "group: keep every detected face in frame when they fit; when "
+                    "they do not, follow the active speaker — the face whose mouth "
+                    "is moving (face_tracker mouth_activity), with hysteresis so "
+                    "the frame does not flap between people."
+                ),
+            },
+            "max_faces": {
+                "type": "integer",
+                "default": 4,
+                "minimum": 2,
+                "maximum": 10,
+                "description": "Faces to consider in group mode.",
+            },
+            "group_padding": {
+                "type": "number",
+                "default": 0.15,
+                "minimum": 0.0,
+                "description": "Group mode: margin on each side of the group, as a fraction of the mean face width, required for everyone to count as fitting.",
+            },
+            "speaker_hold_seconds": {
+                "type": "number",
+                "default": 1.0,
+                "minimum": 0.0,
+                "description": "Group mode: a new speaker must lead for this long before the frame switches to them.",
+            },
             "codec": {"type": "string", "default": "libx264"},
             "crf": {"type": "integer", "default": 18},
         },
@@ -122,7 +153,8 @@ class AutoReframe(BaseTool):
     idempotency_key_fields = [
         "input_path", "target_aspect", "target_width", "target_height",
         "smoothing_window", "face_padding", "face_tracking_json", "sample_fps",
-        "codec", "crf",
+        "codec", "crf", "framing_mode", "max_faces", "group_padding",
+        "speaker_hold_seconds",
     ]
     side_effects = ["writes reframed video to output_path"]
     user_visible_verification = [
@@ -161,7 +193,15 @@ class AutoReframe(BaseTool):
             )
 
         # Get face tracking data
+        framing_mode = inputs.get("framing_mode", "single")
         face_data = self._get_face_data(inputs, input_path, src_fps) if needs_crop else []
+        group_info: dict[str, Any] = {}
+        if framing_mode == "group" and face_data:
+            face_data, group_info = self._group_targets(
+                face_data, src_w, src_h, target_w,
+                float(inputs.get("group_padding", 0.15)),
+                float(inputs.get("speaker_hold_seconds", 1.0)),
+            )
 
         # Compute per-frame crop positions
         if face_data and len(face_data) > 0:
@@ -220,6 +260,8 @@ class AutoReframe(BaseTool):
                 "output_resolution": f"{out_w}x{out_h}",
                 "method": method,
                 "target_aspect": inputs.get("target_aspect", "portrait"),
+                "framing_mode": framing_mode,
+                **({"group": group_info} if group_info else {}),
             },
             artifacts=[str(output_path)],
             duration_seconds=round(elapsed, 2),
@@ -333,10 +375,10 @@ class AutoReframe(BaseTool):
             if tracker.get_status().name == "UNAVAILABLE":
                 return []
             sample_fps = inputs.get("sample_fps", 5)
-            result = tracker.execute({
-                "input_path": str(input_path),
-                "sample_fps": sample_fps,
-            })
+            track_inputs = {"input_path": str(input_path), "sample_fps": sample_fps}
+            if inputs.get("framing_mode") == "group":
+                track_inputs["max_faces"] = int(inputs.get("max_faces", 4))
+            result = tracker.execute(track_inputs)
             if result.success and result.data:
                 # Read the generated JSON
                 output_file = result.data.get("output")
@@ -347,6 +389,106 @@ class AutoReframe(BaseTool):
             pass
 
         return []
+
+    def _group_targets(
+        self,
+        faces: list[dict],
+        src_w: int, src_h: int,
+        crop_w: int,
+        group_padding: float = 0.15,
+        hold_seconds: float = 1.0,
+        window_seconds: float = 0.75,
+    ) -> tuple[list[dict], dict[str, Any]]:
+        """Turn multi-face tracking into one framing target per sample.
+
+        Everyone fits (group width + group_padding * mean face width per side
+        <= crop width) → centre on the group. Otherwise → centre on the active
+        speaker: faces are linked across samples by nearest centre, each track's
+        mouth_activity is the median over ±window_seconds, and the frame switches
+        to a new speaker only after they lead by 25% for hold_seconds.
+        Returns pseudo face entries (bbox centre = target) so the existing
+        smoothing / crop path is reused unchanged.
+        """
+        samples = [f for f in faces if f.get("all_faces")]
+        if not samples:
+            return faces, {"note": "no multi-face data; used single-face tracking"}
+
+        tracks: list[dict[str, Any]] = []
+        rows: list[list[tuple[int, dict]]] = []
+        for f in samples:
+            used: set[int] = set()
+            row = []
+            for face in f["all_faces"]:
+                b = face["bbox"]
+                cx = b["x"] + b["width"] / 2
+                best, best_d = None, 0.15
+                for t in tracks:
+                    if t["id"] not in used and abs(t["cx"] - cx) < best_d:
+                        best, best_d = t, abs(t["cx"] - cx)
+                if best is None:
+                    best = {"id": len(tracks), "cx": cx}
+                    tracks.append(best)
+                best["cx"] = cx
+                used.add(best["id"])
+                row.append((best["id"], face))
+            rows.append(row)
+        times = [float(f["timestamp_seconds"]) for f in samples]
+
+        def activity(i: int, tid: int) -> float:
+            vals = [
+                face.get("mouth_activity")
+                for j, row in enumerate(rows) if abs(times[j] - times[i]) <= window_seconds
+                for t, face in row if t == tid
+            ]
+            vals = sorted(v for v in vals if v is not None)
+            if not vals:
+                return 0.0
+            # Median, not mean: a short burst (a laugh, a one-word interjection)
+            # must not outweigh someone who is actually talking.
+            mid = len(vals) // 2
+            return vals[mid] if len(vals) % 2 else (vals[mid - 1] + vals[mid]) / 2
+
+        out: list[dict] = []
+        speaker = candidate = None
+        candidate_since = 0.0
+        switches = everyone = 0
+        for i, row in enumerate(rows):
+            boxes = [face["bbox"] for _, face in row]
+            left = min(b["x"] for b in boxes) * src_w
+            right = max(b["x"] + b["width"] for b in boxes) * src_w
+            mean_w = sum(b["width"] for b in boxes) / len(boxes) * src_w
+            scores = {tid: activity(i, tid) for tid, _ in row}
+            best = max(scores, key=scores.get)
+            if speaker not in scores:
+                speaker, candidate = best, None
+            elif best != speaker and scores[best] > scores[speaker] * 1.25 + 1e-4:
+                if candidate != best:
+                    candidate, candidate_since = best, times[i]
+                elif times[i] - candidate_since >= hold_seconds:
+                    speaker, candidate = best, None
+                    switches += 1
+            else:
+                candidate = None
+
+            if (right - left) + 2 * group_padding * mean_w <= crop_w:
+                cx = (left + right) / 2
+                cy = sum(b["y"] + b["height"] / 2 for b in boxes) / len(boxes) * src_h
+                everyone += 1
+            else:
+                b = dict(row)[speaker]["bbox"]
+                cx = (b["x"] + b["width"] / 2) * src_w
+                cy = (b["y"] + b["height"] / 2) * src_h
+            out.append({
+                "timestamp_seconds": samples[i]["timestamp_seconds"],
+                "bbox": {"x": cx / src_w, "y": cy / src_h, "width": 0.0, "height": 0.0},
+            })
+
+        return out, {
+            "samples": len(samples),
+            "tracks": len(tracks),
+            "everyone_fit_ratio": round(everyone / len(samples), 3),
+            "speaker_switches": switches,
+        }
 
     def _compute_face_tracked_crop(
         self,
