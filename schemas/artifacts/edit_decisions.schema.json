@@ -160,7 +160,7 @@
         "style": { "type": "string", "description": "Display style: sentence, word-by-word, karaoke" },
         "source": { "type": "string", "description": "Path to subtitle file or asset ID" },
         "font": { "type": "string" },
-        "font_size": { "type": "integer" },
+        "font_size": { "type": "integer", "description": "ASS font size, not pixels. FFmpeg burns SRT on a 288-line script, so on-screen height is about font_size * output_height / 288 (e.g. 14 is ~93 px on a 1920-high video)." },
         "color": { "type": "string", "description": "Primary text color (hex or ASS format)" },
         "outline_color": { "type": "string" },
         "background": { "type": "string", "description": "Background color with optional alpha (e.g. #00000088)" },

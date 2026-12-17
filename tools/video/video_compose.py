@@ -3057,16 +3057,28 @@ class VideoCompose(BaseTool):
             # characters that let a value close the quoted literal or start a new filter.
             return "".join(c for c in str(val) if c not in "'\\:,;[]=")
 
+        def _color(val: Any) -> str:
+            # ASS wants &HAABBGGRR (alpha 00 = opaque). edit_decisions documents
+            # colors as "hex or ASS", so translate #RRGGBB / #RRGGBBAA (CSS alpha,
+            # FF = opaque); libass reads an untranslated "#FFFFFF" as 0, i.e. black.
+            v = str(val).strip()
+            h = v[1:] if v.startswith("#") else ""
+            if len(h) in (6, 8) and all(c in "0123456789abcdefABCDEF" for c in h):
+                rr, gg, bb = h[0:2], h[2:4], h[4:6]
+                aa = f"{255 - int(h[6:8], 16):02X}" if len(h) == 8 else "00"
+                return f"&H{aa}{bb}{gg}{rr}".upper()
+            return _safe(v)
+
         parts = []
         parts.append(f"FontName={_safe(style.get('font', 'Inter'))}")
         parts.append(f"FontSize={_safe(style.get('font_size', 28))}")
         parts.append(f"Bold={1 if style.get('bold', True) else 0}")
         if style.get("primary_color"):
-            parts.append(f"PrimaryColour={_safe(style['primary_color'])}")
+            parts.append(f"PrimaryColour={_color(style['primary_color'])}")
         if style.get("outline_color"):
-            parts.append(f"OutlineColour={_safe(style['outline_color'])}")
+            parts.append(f"OutlineColour={_color(style['outline_color'])}")
         if style.get("back_color"):
-            parts.append(f"BackColour={_safe(style['back_color'])}")
+            parts.append(f"BackColour={_color(style['back_color'])}")
         border_style = style.get("border_style", 1)
         parts.append(f"BorderStyle={_safe(border_style)}")
         parts.append(f"Outline={_safe(style.get('outline_width', 2))}")

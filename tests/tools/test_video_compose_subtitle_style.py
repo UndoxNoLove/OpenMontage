@@ -80,3 +80,22 @@ def test_compose_does_not_burn_when_subtitles_disabled(tmp_path, monkeypatch):
 def test_compose_burns_when_subtitles_enabled(tmp_path, monkeypatch):
     cmds = _burned_paths(monkeypatch, tmp_path, {"enabled": True})
     assert any("subtitles=" in c for c in cmds)
+
+
+def test_hex_colors_become_ass_bgr():
+    """#RRGGBB used to reach libass verbatim and render as black (seen in a real burn)."""
+    s = VideoCompose._build_subtitle_style(
+        {"primary_color": "#FFCC00", "outline_color": "#000000", "back_color": "#00000088"})
+    assert "PrimaryColour=&H0000CCFF" in s
+    assert "OutlineColour=&H00000000" in s
+    assert "BackColour=&H77000000" in s      # CSS alpha 88 -> ASS alpha FF-88 = 77
+
+
+def test_ass_colors_pass_through():
+    s = VideoCompose._build_subtitle_style({"primary_color": "&H00FFFFFF"})
+    assert "PrimaryColour=&H00FFFFFF" in s
+
+
+def test_bad_color_is_still_sanitised():
+    s = VideoCompose._build_subtitle_style({"primary_color": "#FFF'x"})
+    assert "'" not in s
