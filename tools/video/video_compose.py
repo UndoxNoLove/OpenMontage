@@ -491,17 +491,28 @@ class VideoCompose(BaseTool):
         # compose_target = {"width": W, "height": H, "fit": "pad"|"cover"} lets a
         # caller request vertical (9:16) or any aspect without a named profile.
         # fit="pad" letterboxes (no content loss, the historical default);
-        # fit="cover" scales-to-fill and centre-crops (better for vertical social).
+        # fit="cover" scales-to-fill and centre-crops (better for vertical social);
+        # fit="blur" keeps the whole frame like "pad" but fills the bars with a
+        # blurred, dimmed copy of the same frame instead of black (the common
+        # Shorts/Reels treatment for landscape or square footage in 9:16).
+        # Optional compose_target keys for blur: blur_radius (default 20),
+        # blur_dim (brightness offset, default -0.12).
         resolution = "1920x1080"
         fit_mode = "pad"
+        blur_radius, blur_dim = 20, -0.12
         compose_target = (edit_decisions.get("metadata") or {}).get("compose_target")
         if isinstance(compose_target, dict):
             try:
                 resolution = f"{int(compose_target['width'])}x{int(compose_target['height'])}"
             except (KeyError, ValueError, TypeError):
                 pass
-            if compose_target.get("fit") in ("pad", "cover"):
+            if compose_target.get("fit") in ("pad", "cover", "blur"):
                 fit_mode = compose_target["fit"]
+            try:
+                blur_radius = max(1, int(compose_target.get("blur_radius", blur_radius)))
+                blur_dim = float(compose_target.get("blur_dim", blur_dim))
+            except (ValueError, TypeError):
+                pass
         if profile_name:
             try:
                 from lib.media_profiles import get_profile
@@ -594,7 +605,19 @@ class VideoCompose(BaseTool):
                     # edit_decisions.metadata.compose_target — see above).
                     # fit="pad" letterboxes to preserve all content; fit="cover"
                     # scales-to-fill then centre-crops (no bars, for vertical social).
-                    if fit_mode == "cover":
+                    if fit_mode == "blur":
+                        # Single-input filtergraph: the background is the same
+                        # frame scaled to cover + blurred; the foreground is the
+                        # whole frame scaled to fit, centred on top.
+                        geom = [
+                            "split=2[ombg][omfg];"
+                            f"[ombg]scale={target_w}:{target_h}:force_original_aspect_ratio=increase,"
+                            f"crop={target_w}:{target_h},boxblur={blur_radius}:2,"
+                            f"eq=brightness={blur_dim}[ombg2];"
+                            f"[omfg]scale={target_w}:{target_h}:force_original_aspect_ratio=decrease[omfg2];"
+                            "[ombg2][omfg2]overlay=(W-w)/2:(H-h)/2"
+                        ]
+                    elif fit_mode == "cover":
                         geom = [
                             f"scale={target_w}:{target_h}:force_original_aspect_ratio=increase",
                             f"crop={target_w}:{target_h}",

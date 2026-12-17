@@ -89,3 +89,43 @@ def test_compose_target_override_cover(tmp_path):
     )
     assert r.success, r.error
     assert _dims(out) == (720, 1280)
+
+
+def _frame_luma(path: Path, x: int, y: int) -> int:
+    """Average luma of a 4x4 patch at (x, y) in the first frame."""
+    raw = subprocess.check_output(
+        ["ffmpeg", "-v", "error", "-i", str(path), "-frames:v", "1",
+         "-vf", f"crop=4:4:{x}:{y},format=gray", "-f", "rawvideo", "-"]
+    )
+    return sum(raw) // len(raw)
+
+
+def test_compose_target_blur_fills_bars_with_the_frame(tmp_path):
+    """fit='blur' → exact dims, and the area outside the fitted frame is not black."""
+    src = tmp_path / "in.mp4"
+    subprocess.run(
+        ["ffmpeg", "-y", "-f", "lavfi", "-i", "color=c=white:s=1280x720:d=2:r=30",
+         "-c:v", "libx264", "-crf", "28", "-pix_fmt", "yuv420p", str(src)],
+        capture_output=True, check=True,
+    )
+    out_blur, out_pad = tmp_path / "blur.mp4", tmp_path / "pad.mp4"
+    for out, fit in ((out_blur, "blur"), (out_pad, "pad")):
+        ed = _edit_decisions(src, metadata={"compose_target": {"width": 720, "height": 1280, "fit": fit}})
+        r = VideoCompose().execute({"operation": "compose", "edit_decisions": ed, "output_path": str(out)})
+        assert r.success, r.error
+        assert _dims(out) == (720, 1280)
+    # Top band (above the 720x405 fitted frame): black with pad, bright with blur.
+    assert _frame_luma(out_pad, 358, 100) < 30
+    assert _frame_luma(out_blur, 358, 100) > 150
+    # Centre (inside the fitted frame) is the source in both.
+    assert _frame_luma(out_blur, 358, 638) > 200
+
+
+def test_compose_target_unknown_fit_falls_back_to_pad(tmp_path):
+    src = tmp_path / "in.mp4"
+    _make_clip(src)
+    out = tmp_path / "out.mp4"
+    ed = _edit_decisions(src, metadata={"compose_target": {"width": 720, "height": 1280, "fit": "stretch"}})
+    r = VideoCompose().execute({"operation": "compose", "edit_decisions": ed, "output_path": str(out)})
+    assert r.success, r.error
+    assert _dims(out) == (720, 1280)
