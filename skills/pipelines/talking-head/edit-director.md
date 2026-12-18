@@ -44,6 +44,22 @@ For talking-head, the primary cut is usually the full footage (or trimmed segmen
 - Use timestamps from the script sections
 - Apply any trim decisions (cut dead air, false starts)
 
+### Step 2b: Snap Cut Points to the Audio
+
+Script timestamps are only as precise as the transcript, and sentence-level
+timestamps are often a few tenths of a second off: enough to open on the tail of
+the previous word ("...ah") or to end before the last syllable. After writing the
+cuts and the subtitle file, run `cut_snap` on `edit_decisions.json`:
+
+```
+cut_snap.execute({"edit_decisions_path": "projects/<id>/artifacts/edit_decisions.json"})
+```
+
+It moves each in/out to the nearest real pause (never onto a stray filler), shifts
+the subtitle cues to match, and keeps `*.pre-snap` backups. Report any move listed
+in `needs_review` (`weak`: no pause in reach; `noisy`: noise as loud as the voice)
+to the user instead of guessing.
+
 ### Step 3: Configure Subtitles
 
 - Enable subtitles with playbook-compatible styling
