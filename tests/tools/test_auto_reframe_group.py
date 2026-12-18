@@ -84,3 +84,19 @@ def test_mouth_activity_is_none_without_a_previous_frame():
     frame = np.zeros((100, 100, 3), dtype=np.uint8)
     faces = FaceTracker()._all_faces([((0.2, 0.2, 0.5, 0.5), 0.9, [])], frame, None)
     assert faces[0]["mouth_activity"] is None
+
+
+def test_result_names_the_face_detector(tmp_path, monkeypatch):
+    """A silent fallback to the weak detector (no multi-face data) must be visible to the caller."""
+    import json
+    from tools.analysis.face_tracker import FaceTracker
+    from tools.base_tool import ToolResult
+    from tools.video.auto_reframe import AutoReframe
+    out = tmp_path / "f.json"
+    out.write_text(json.dumps({"faces": []}), encoding="utf-8")
+    monkeypatch.setattr(FaceTracker, "execute", lambda self, i: ToolResult(
+        success=True, data={"output": str(out), "method": "opencv_haar (mediapipe_tasks failed: x)"}))
+    monkeypatch.setattr(FaceTracker, "get_status", lambda self: type("S", (), {"name": "AVAILABLE"})())
+    t = AutoReframe()
+    t._get_face_data({"framing_mode": "group"}, tmp_path / "v.mp4", 30.0)
+    assert t._face_detector.startswith("opencv_haar")

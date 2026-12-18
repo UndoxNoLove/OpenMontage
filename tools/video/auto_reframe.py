@@ -194,6 +194,7 @@ class AutoReframe(BaseTool):
 
         # Get face tracking data
         framing_mode = inputs.get("framing_mode", "single")
+        self._face_detector: str | None = None
         face_data = self._get_face_data(inputs, input_path, src_fps) if needs_crop else []
         group_info: dict[str, Any] = {}
         if framing_mode == "group" and face_data:
@@ -261,6 +262,7 @@ class AutoReframe(BaseTool):
                 "method": method,
                 "target_aspect": inputs.get("target_aspect", "portrait"),
                 "framing_mode": framing_mode,
+                "face_detector": self._face_detector,
                 **({"group": group_info} if group_info else {}),
             },
             artifacts=[str(output_path)],
@@ -380,6 +382,8 @@ class AutoReframe(BaseTool):
                 track_inputs["max_faces"] = int(inputs.get("max_faces", 4))
             result = tracker.execute(track_inputs)
             if result.success and result.data:
+                # e.g. "opencv_haar (mediapipe_tasks failed: ...)": a weak fallback must be visible to the caller
+                self._face_detector = result.data.get("method")
                 # Read the generated JSON
                 output_file = result.data.get("output")
                 if output_file:
