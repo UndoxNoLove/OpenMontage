@@ -27,7 +27,7 @@ from tools.base_tool import (
 
 class SubtitleGen(BaseTool):
     name = "subtitle_gen"
-    version = "0.1.1"
+    version = "0.2.0"
     tier = ToolTier.CORE
     capability = "subtitle"
     provider = "openmontage"
@@ -62,6 +62,28 @@ class SubtitleGen(BaseTool):
                 "enum": ["none", "word_by_word", "karaoke"],
                 "default": "none",
             },
+            "break_on_sentence": {
+                "type": "boolean",
+                "default": False,
+                "description": (
+                    "Never put the end of one sentence and the start of the next in one cue. "
+                    "A word starts a sentence after . ? ! or …, or when it is capitalized and the "
+                    "previous word is not (ASR capitalizes sentence starts) and is longer than 3 "
+                    "letters (so 'as Ford' or 'Ford Yaro' stay together)."
+                ),
+            },
+            "pause_break_seconds": {
+                "type": "number",
+                "description": "Start a new cue when the silence before a word is at least this long.",
+            },
+            "cuts": {
+                "type": "array",
+                "description": (
+                    "Edit timeline, in source seconds: [{in_seconds, out_seconds, speed?}]. Word "
+                    "timestamps are source time; they are mapped to output time, words outside every "
+                    "cut are dropped, and no cue spans two cuts."
+                ),
+            },
             "corrections": {
                 "type": "object",
                 "description": (
@@ -77,7 +99,7 @@ class SubtitleGen(BaseTool):
     resource_profile = ResourceProfile(cpu_cores=1, ram_mb=128, vram_mb=0, disk_mb=10)
     idempotency_key_fields = [
         "segments", "format", "max_chars_per_line", "max_words_per_cue",
-        "highlight_style", "corrections",
+        "highlight_style", "corrections", "break_on_sentence", "pause_break_seconds", "cuts",
     ]
     side_effects = ["writes subtitle file to output_path"]
     user_visible_verification = [
@@ -102,8 +124,17 @@ class SubtitleGen(BaseTool):
         if corrections:
             segments = self._apply_corrections(segments, corrections)
 
+        breaks = {
+            "sentence": bool(inputs.get("break_on_sentence", False)),
+            "pause": inputs.get("pause_break_seconds"),
+        }
+        dropped = 0
+        if inputs.get("cuts"):
+            segments, dropped = self._apply_cuts(segments, inputs["cuts"])
+            breaks["per_segment"] = True
+
         # Build cues from word-level timestamps
-        cues = self._build_cues(segments, max_words, max_chars)
+        cues = self._build_cues(segments, max_words, max_chars, breaks)
 
         if fmt == "srt":
             content = self._render_srt(cues, highlight_style)
@@ -131,6 +162,7 @@ class SubtitleGen(BaseTool):
                 "format": fmt,
                 "cue_count": len(cues),
                 "output": str(out),
+                "words_dropped_outside_cuts": dropped,
             },
             artifacts=[str(out)],
             duration_seconds=round(elapsed, 2),
@@ -235,7 +267,88 @@ class SubtitleGen(BaseTool):
 
         return result
 
+    @staticmethod
+    def _apply_cuts(segments: list[dict], cuts: list[dict]) -> tuple[list[dict], int]:
+        """Map source-time words onto the edit timeline; one segment per cut so no cue spans a cut."""
+        words = [w for seg in segments for w in seg.get("words", [])]
+        out, offset, kept = [], 0.0, 0
+        for c in cuts:
+            a, b = float(c["in_seconds"]), float(c["out_seconds"])
+            sp = float(c.get("speed", 1.0) or 1.0)
+            inside = []
+            for w in words:
+                mid = (w["start"] + w["end"]) / 2
+                if a <= mid < b:
+                    inside.append(dict(
+                        w,
+                        start=round(offset + (max(w["start"], a) - a) / sp, 3),
+                        end=round(offset + (min(w["end"], b) - a) / sp, 3),
+                    ))
+            kept += len(inside)
+            out.append({"words": inside})
+            offset += (b - a) / sp
+        return out, len(words) - kept
+
+    @staticmethod
+    def _starts_sentence(prev: dict, word: dict, breaks: dict) -> bool:
+        pause = breaks.get("pause")
+        if pause is not None and word["start"] - prev["end"] >= float(pause):
+            return True
+        if not breaks.get("sentence"):
+            return False
+        p, w = prev["word"].strip(), word["word"].strip()
+        if p.endswith((".", "?", "!", "…")):
+            return True
+        letters = [ch for ch in p if ch.isalpha()]
+        return (w[:1].isupper() and not p[:1].isupper() and len(letters) > 3
+                and not p.endswith((",", ";", ":")))
+
     def _build_cues(
+        self, segments: list[dict], max_words: int, max_chars: int, breaks: dict | None = None
+    ) -> list[dict]:
+        """Group words into display cues respecting max_words and max_chars.
+
+        With ``breaks`` a cue also closes at a sentence start or a long pause, and when
+        segments come from ``cuts`` a cue never spans two segments.
+        """
+        breaks = breaks or {}
+        if breaks.get("sentence") or breaks.get("pause") is not None or breaks.get("per_segment"):
+            cues: list[dict] = []
+            for seg in segments:
+                for cue in self._build_cues_flat(seg.get("words", []) or (
+                        [{"word": seg["text"], "start": seg["start"], "end": seg["end"]}]
+                        if "text" in seg else []), max_words, max_chars, breaks):
+                    cue["index"] = len(cues) + 1
+                    cues.append(cue)
+            return cues
+        return self._build_cues_legacy(segments, max_words, max_chars)
+
+    def _build_cues_flat(self, words: list[dict], max_words: int, max_chars: int,
+                         breaks: dict) -> list[dict]:
+        cues, buf = [], []
+
+        def flush():
+            if buf:
+                cues.append({
+                    "index": len(cues) + 1,
+                    "start": buf[0]["start"],
+                    "end": buf[-1]["end"],
+                    "text": self._join_tokens([b["word"] for b in buf]),
+                    "words": [{"word": b["word"].strip(), "start": b["start"], "end": b["end"]}
+                              for b in buf],
+                })
+
+        for w in words:
+            candidate = self._join_tokens([b["word"] for b in buf] + [w["word"].strip()])
+            if buf and (len(buf) >= max_words or len(candidate) > max_chars
+                        or self._starts_sentence(buf[-1], w, breaks)):
+                flush()
+                buf = []
+            buf.append(w)
+        flush()
+        return cues
+
+    def _build_cues_legacy(
         self, segments: list[dict], max_words: int, max_chars: int
     ) -> list[dict]:
         """Group words into display cues respecting max_words and max_chars."""
