@@ -27,12 +27,12 @@ export interface LayoutCue {
   lines: LayoutWord[][];
   pop: number;
 }
-export interface LayoutCaptionVideoProps {
+export type LayoutCaptionVideoProps = {
   width: number; height: number; fps: number; durationInFrames: number;
   videoFile: string; fontFile: string;
   color: string; highlightColor: string; outlineColor: string; outlinePx: number;
   cues: LayoutCue[];
-}
+};
 
 const FAMILY = "LayoutCaptionFont";
 
