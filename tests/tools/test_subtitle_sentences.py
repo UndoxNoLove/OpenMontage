@@ -77,3 +77,25 @@ def test_word_cut_by_the_edge_keeps_its_caption():
     segs, dropped = SubtitleGen._apply_cuts([{"words": words}], [{"in_seconds": 1.93, "out_seconds": 10.0}])
     assert [w["word"] for w in segs[0]["words"]] == ["Tô", "louco"] and dropped == 1
     assert segs[0]["words"][0]["start"] == 0.0
+
+
+def _cue_texts(tmp_path, words, **kw):
+    import json
+    out = tmp_path / "c.json"
+    r = SubtitleGen().execute({"segments": [{"words": words}], "format": "json", "break_on_sentence": True,
+                               "output_path": str(out), **kw})
+    assert r.success, r.error
+    return [c["text"] for c in json.loads(out.read_text(encoding="utf-8"))["cues"]]
+
+
+def test_tokens_split_at_punctuation_are_one_word(tmp_path):
+    """Real ASR output: "X -Drive", "Sabe -se" and "1 | ,80m" reached the screen split."""
+    ws = [("X", 0, .2), ("-Drive", .2, .5), ("essa.", .5, .8), ("Sabe", 1, 1.2), ("-se", 1.2, 1.3), ("lá.", 1.3, 1.5),
+          ("Tipo", 2, 2.2), ("1", 2.2, 2.4), (",80m,", 2.4, 2.9), ("mano.", 2.9, 3.1)]
+    words = [{"word": w, "start": a, "end": b} for w, a, b in ws]
+    assert _cue_texts(tmp_path, words, max_words_per_cue=2) == ["X-Drive essa.", "Sabe-se lá.", "Tipo 1,80m,", "mano."]
+
+
+def test_zero_length_word_inside_a_cut_is_kept(tmp_path):
+    words = [{"word": "Original,", "start": 5.0, "end": 5.0}, {"word": "senhor.", "start": 5.0, "end": 5.2}]
+    assert _cue_texts(tmp_path, words, cuts=[{"in_seconds": 4.0, "out_seconds": 6.0}]) == ["Original, senhor."]

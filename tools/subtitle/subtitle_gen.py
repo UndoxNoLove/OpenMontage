@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import time
 from html import escape
 from pathlib import Path
@@ -129,6 +130,8 @@ class SubtitleGen(BaseTool):
             "pause": inputs.get("pause_break_seconds"),
         }
         dropped = 0
+        if breaks["sentence"] or breaks["pause"] is not None or inputs.get("cuts"):
+            segments = self._glue_tokens(segments)
         if inputs.get("cuts"):
             segments, dropped = self._apply_cuts(segments, inputs["cuts"])
             breaks["per_segment"] = True
@@ -268,6 +271,26 @@ class SubtitleGen(BaseTool):
         return result
 
     @staticmethod
+    def _glue_tokens(segments: list[dict]) -> list[dict]:
+        """Rejoin words the ASR tokenizer split at punctuation: "X" + "-Drive", "1" + ",80m".
+
+        Left apart they render with a space inside the word and can land in different cues.
+        """
+        tail = re.compile(r"^(?:[-'’.,%][^\W_]|[,.;:!?%…]+$)")
+        out = []
+        for seg in segments:
+            words: list[dict] = []
+            for w in seg.get("words", []):
+                token = w["word"].strip()
+                if words and tail.match(token) and w["start"] - words[-1]["end"] < 0.3:
+                    words[-1] = dict(words[-1], word=words[-1]["word"].rstrip() + token,
+                                     end=max(words[-1]["end"], w["end"]))
+                else:
+                    words.append(w)
+            out.append(dict(seg, words=words) if words else seg)
+        return out
+
+    @staticmethod
     def _apply_cuts(segments: list[dict], cuts: list[dict]) -> tuple[list[dict], int]:
         """Map source-time words onto the edit timeline; one segment per cut so no cue spans a cut."""
         words = [w for seg in segments for w in seg.get("words", [])]
@@ -279,7 +302,9 @@ class SubtitleGen(BaseTool):
             for w in words:
                 # a word cut by an edge keeps its caption while part of it is still heard
                 overlap = min(w["end"], b) - max(w["start"], a)
-                if overlap >= min(0.08, max(w["end"] - w["start"], 0.0) / 2) and overlap > 0:
+                # ASR sometimes gives a spoken word zero length: it still belongs to the cut it falls in
+                instant = w["end"] == w["start"] and a <= w["start"] < b
+                if instant or (overlap >= min(0.08, max(w["end"] - w["start"], 0.0) / 2) and overlap > 0):
                     inside.append(dict(
                         w,
                         start=round(offset + (max(w["start"], a) - a) / sp, 3),
