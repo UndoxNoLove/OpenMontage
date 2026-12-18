@@ -221,3 +221,45 @@ def test_text_box_ignores_encoding_specks(tmp_path):
     a, b = tmp_path / "a.png", tmp_path / "b.png"
     clean.save(a); text.save(b)
     assert text_box(a, b) == (150, 255, 926, 396)
+
+
+def _doc_for(lines_per_cue, size=66):
+    from tools.video.caption_layout import find_font, vertical_contract
+    from dataclasses import asdict
+    path, fam = find_font("sans-serif")
+    c = vertical_contract(1080, 1920, caption_margin_v=480, hook=True)
+    cues = [{"start": i * 1.0, "end": i * 1.0 + 0.9, "lines": lines, "font_size": size, "bottom": 1440,
+             "box": [0, 0, 0, 0], "center_x": c.center_x} for i, lines in enumerate(lines_per_cue)]
+    return {"contract": dict(asdict(c), center_x=c.center_x), "font": {"path": path, "family": fam}, "cues": cues}
+
+
+def test_remotion_props_keep_layout_and_split_words_by_line():
+    from tools.video.caption_layout import remotion_props
+    doc = _doc_for([["louco pra ver"], ["esse", "carro"]])
+    words = [[{"word": "louco", "start": 0.0, "end": 0.3}, {"word": "pra", "start": 0.3, "end": 0.5},
+              {"word": "ver", "start": 0.5, "end": 0.8}],
+             [{"word": "esse", "start": 1.0, "end": 1.2}, {"word": "carro", "start": 1.2, "end": 1.6}]]
+    p = remotion_props(doc, words, "video.mp4", "font.otf", fps=30, duration_s=2.0)
+    assert p["durationInFrames"] == 60 and p["width"] == 1080
+    c0, c1 = p["cues"]
+    assert c0["bottom"] == 1440 and c0["centerX"] == doc["contract"]["center_x"] and c0["lineHeightPx"] == 66
+    assert [[w["word"] for w in line] for line in c1["lines"]] == [["esse"], ["carro"]]
+    assert c1["lines"][1][0]["startMs"] == 1200
+    assert 1.0 <= c0["pop"] <= 1.08
+
+
+def test_remotion_props_refuse_words_that_do_not_match_the_lines():
+    import pytest
+    from tools.video.caption_layout import remotion_props
+    doc = _doc_for([["louco pra ver"]])
+    with pytest.raises(ValueError):
+        remotion_props(doc, [[{"word": "louco", "start": 0, "end": 1}]], "v.mp4", "f.otf", 30, 1.0)
+
+
+def test_remotion_pop_shrinks_when_the_line_fills_the_width():
+    from tools.video.caption_layout import remotion_props
+    long = "paralelepipedo extraordinariamente"
+    doc = _doc_for([[long]], size=84)
+    words = [[{"word": w, "start": 0, "end": 0.5} for w in long.split()]]
+    p = remotion_props(doc, words, "v.mp4", "f.otf", 30, 1.0)
+    assert p["cues"][0]["pop"] < 1.08
