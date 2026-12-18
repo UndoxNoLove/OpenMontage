@@ -72,6 +72,8 @@ class LayoutContract:
     line_gap: float = 0.12      # extra space between lines, as a fraction of font size
     outline: int = 5
     face_pad: int = 24
+    # share of the face box, from the top, that text may never cover (brow to mouth); below it is the chin
+    face_core: float = 0.8
     gap: int = 24               # minimum distance between caption block and hook band
 
     @property
@@ -185,6 +187,7 @@ class PlacedCue:
     box: Box
     moved_for_face: bool = False
     violations: list[str] = field(default_factory=list)
+    over_chin: bool = False
 
 
 _TS = r"(\d+):(\d+):(\d+)[,.](\d+)"
@@ -276,24 +279,39 @@ def layout_cues(cues: list[Cue], c: LayoutContract, measure: TextMeasure, reques
         h = block_height(c, size, len(lines))
         bottom = clamp_bottom(c, c.caption_bottom, h)
         box = _block_box(c, measure, lines, size, bottom)
-        moved = False
+        moved = over_chin = False
         fboxes = [(f[0] - c.face_pad, f[1] - c.face_pad, f[2] + c.face_pad, f[3] + c.face_pad)
                   for f in (faces or {}).get(i, [])]
         if any(_intersects(box, f) for f in fboxes):
             # Candidates, nearest first: everything between the lowest allowed bottom and the hook band.
             top_limit = (c.hook_band[1] if c.hook_band else c.safe_top) + c.gap + h
-            cands = sorted(range(top_limit, c.lowest_bottom + 1, 8), key=lambda b: abs(b - bottom))
+            cands = [bottom] + sorted(range(top_limit, c.lowest_bottom + 1, 8), key=lambda b: abs(b - bottom))
             for b in cands:
                 cand = _block_box(c, measure, lines, size, b)
                 if not any(_intersects(cand, f) for f in fboxes):
                     bottom, box, moved = b, cand, True
                     break
             else:
-                viol.append("face_obstruction")
+                # The face fills the frame (close selfie, GoPro): no spot clears the whole box. Text may sit on the
+                # chin and neck, never on the face core; nearest to the preferred base first. Recorded per cue.
+                cores = [face_core_box(c, f) for f in (faces or {}).get(i, [])]
+                for b in cands:
+                    cand = _block_box(c, measure, lines, size, b)
+                    if not any(_intersects(cand, f) for f in cores):
+                        bottom, box, moved, over_chin = b, cand, True, True
+                        break
+                else:
+                    viol.append("face_obstruction")
         if box[0] < c.safe_left or box[2] > c.width - c.safe_right:
             viol.append("outside_safe_area")
-        placed.append(PlacedCue(cue.start, cue.end, lines, size, bottom, box, moved, viol))
+        placed.append(PlacedCue(cue.start, cue.end, lines, size, bottom, box, moved, viol, over_chin))
     return placed, notes
+
+
+def face_core_box(c: "LayoutContract", f: Box) -> Box:
+    """The part of a face that text may never cover: from the top of the box down to face_core of its
+    height (brow, eyes, nose, mouth), without padding. Below it is the chin."""
+    return (f[0], f[1], f[2], f[1] + round((f[3] - f[1]) * c.face_core))
 
 
 def _ass_color(val: Any, default: str) -> str:
@@ -361,7 +379,8 @@ def layout_document(placed: list[PlacedCue], c: LayoutContract, family: str, fon
         "notes": notes,
         "cues": [{"start": round(p.start, 3), "end": round(p.end, 3), "lines": p.lines, "font_size": p.size,
                   "bottom": p.bottom, "box": list(p.box), "align": "center", "center_x": c.center_x,
-                  "moved_for_face": p.moved_for_face, "violations": p.violations} for p in placed],
+                  "moved_for_face": p.moved_for_face, "over_chin": p.over_chin,
+                  "violations": p.violations} for p in placed],
     }
 
 
@@ -490,7 +509,8 @@ def check_box(c: LayoutContract, box: Box | None, *, kind: str = "caption", face
     elif kind == "hook" and c.hook_band and (y0 < c.hook_band[0] - 4 or y1 > c.hook_band[1] + 4):
         v.append("hook_outside_band")
     for f in faces or []:
-        if _intersects(box, f):
+        # same rule as the layout: the face core (brow to mouth) is protected; the chin may carry text
+        if _intersects(box, face_core_box(c, f)):
             v.append("face_obstruction")
             break
     return v

@@ -122,6 +122,29 @@ def test_no_room_for_caption_is_a_violation(measure):
     assert "face_obstruction" in placed[0].violations
 
 
+def test_close_selfie_puts_caption_on_the_chin_never_on_the_face_core(measure):
+    """GoPro selfie (real case): the face fills the middle of the frame, no spot clears the whole box."""
+    from tools.video.caption_layout import face_core_box
+    c = vertical_contract()
+    face = (120, 560, 960, 1460)
+    placed, _ = layout_cues([Cue(0, 1, "Falei, ah, já vou começar")], c, measure, faces={0: [face]})
+    p = placed[0]
+    assert not p.violations and p.over_chin and p.moved_for_face
+    core = face_core_box(c, face)
+    assert p.box[1] >= core[3]                       # below brow-to-mouth
+    assert p.bottom == c.caption_bottom              # nearest to the preferred base
+
+
+def test_preflight_face_rule_matches_layout():
+    from tools.video.caption_layout import check_box
+    c = vertical_contract()
+    face = (120, 560, 960, 1460)
+    on_chin = (200, 1380, 860, 1450)
+    on_eyes = (200, 800, 860, 880)
+    assert "face_obstruction" not in check_box(c, on_chin, faces=[face])
+    assert "face_obstruction" in check_box(c, on_eyes, faces=[face])
+
+
 def test_srt_parsing_drops_empty_cues():
     cues = parse_srt("1\n00:00:00,790 --> 00:00:02,170\n\n2\n00:00:02,200 --> 00:00:03,000\n<b>oi</b> {\\i1}gente\n")
     assert [(c.start, c.text) for c in cues] == [(2.2, "oi gente")]
