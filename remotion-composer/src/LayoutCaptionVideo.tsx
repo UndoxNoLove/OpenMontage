@@ -2,8 +2,8 @@
 //
 // Size, wrapping and position are decided upstream by the layout contract (safe areas, hook
 // band, face avoidance) and validated on real pixels after the render. This composition only
-// animates: the spoken word turns the highlight colour and pops, within a scale the contract
-// allows for that cue. Nothing here re-wraps or moves text.
+// animates: the spoken word turns the highlight colour and (animate, the default) pops, within a
+// scale the contract allows for that cue. Nothing here re-wraps or moves text.
 import React, { useEffect, useState } from "react";
 import {
   AbsoluteFill,
@@ -31,6 +31,8 @@ export type LayoutCaptionVideoProps = {
   width: number; height: number; fps: number; durationInFrames: number;
   videoFile: string; fontFile: string;
   color: string; highlightColor: string; outlineColor: string; outlinePx: number;
+  // false: the spoken word only changes colour (no entrance, no pop)
+  animate?: boolean;
   cues: LayoutCue[];
 };
 
@@ -51,7 +53,8 @@ const CueView: React.FC<{ cue: LayoutCue; p: LayoutCaptionVideoProps }> = ({ cue
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const nowMs = cue.startMs + (frame / fps) * 1000;
-  const enter = spring({ frame, fps, config: { damping: 200, stiffness: 400 }, durationInFrames: 5 });
+  const animate = p.animate !== false;
+  const enter = animate ? spring({ frame, fps, config: { damping: 200, stiffness: 400 }, durationInFrames: 5 }) : 1;
   const shadow = outline(p.outlinePx, p.outlineColor);
   return (
     <div
@@ -84,7 +87,7 @@ const CueView: React.FC<{ cue: LayoutCue; p: LayoutCaptionVideoProps }> = ({ cue
           {line.map((w, wi) => {
             const active = w.startMs <= nowMs && nowMs < w.endMs;
             const into = Math.max(0, Math.round(((nowMs - w.startMs) / 1000) * fps));
-            const s = active ? spring({ frame: into, fps, config: { damping: 14, stiffness: 260 } }) : 0;
+            const s = active && animate ? spring({ frame: into, fps, config: { damping: 14, stiffness: 260 } }) : 0;
             return (
               <React.Fragment key={wi}>
                 <span

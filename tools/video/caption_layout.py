@@ -387,7 +387,7 @@ def remotion_props(doc: dict, cue_words: list[list[dict]], video_file: str, font
     from PIL import ImageFont
     a, d = ImageFont.truetype(doc["font"]["path"], 100).getmetrics()
     max_text_w = c["width"] - c["safe_left"] - c["safe_right"]
-    want_pop = float(look.get("pop", 1.08))
+    want_pop = float(look.get("pop", 1.08)) if look.get("animate", True) else 1.0
     cues = []
     for i, (cue, words) in enumerate(zip(doc["cues"], cue_words)):
         tokens = [w["word"].strip() for w in words]
@@ -412,6 +412,7 @@ def remotion_props(doc: dict, cue_words: list[list[dict]], video_file: str, font
         "videoFile": video_file, "fontFile": font_file,
         "color": look.get("color", "#FFFFFF"), "highlightColor": look.get("highlight_color", "#FFD400"),
         "outlineColor": look.get("outline_color", "#000000"), "outlinePx": c["outline"],
+        "animate": bool(look.get("animate", True)),
         "cues": cues,
     }
 
