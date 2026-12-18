@@ -109,3 +109,32 @@ def test_tool_rewrites_edit_and_subtitles_on_real_audio(tmp_path: Path):
     assert result.data["needs_review"] == []
     assert (path.with_suffix(".pre-snap.json")).exists()
     assert (project / "subs.srt.pre-snap").exists()
+
+
+def test_tool_keeps_a_plain_note_already_in_metadata(tmp_path: Path):
+    # An edit agent wrote metadata.cut_snap as a string; the tool used to crash on .append()
+    # after it had already retimed the subtitles, so a rerun shifted them twice.
+    src = tmp_path / "talk.wav"
+    expr = "if(between(t,0,1)+between(t,1.3,1.6)+between(t,1.9,4),0.4*sin(2*PI*440*t),0)"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                    f"aevalsrc='{expr}':s=16000:d=4.5", str(src)], check=True)
+    project = tmp_path / "proj"
+    (project / "artifacts").mkdir(parents=True)
+    srt = project / "subs.srt"
+    srt.write_text("1\n00:00:00,500 --> 00:00:01,500\nvai\n", encoding="utf-8")
+    ed = {"version": "1.0", "cuts": [{"id": "a", "source": str(src), "in_seconds": 1.5, "out_seconds": 3.7}],
+          "subtitles": {"enabled": True, "source": "subs.srt"},
+          "metadata": {"cut_snap": "Apply cut_snap downstream."}}
+    path = project / "artifacts" / "edit_decisions.json"
+    path.write_text(json.dumps(ed), encoding="utf-8")
+
+    first = CutSnap().execute({"edit_decisions_path": str(path)})
+    assert first.success, first.error
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["metadata"]["cut_snap"][0] == {"note": "Apply cut_snap downstream."}
+    assert saved["metadata"]["cut_snap"][1]["moves"]
+    once = srt.read_text(encoding="utf-8")
+
+    second = CutSnap().execute({"edit_decisions_path": str(path)})  # already on pauses: nothing moves
+    assert second.success, second.error
+    assert srt.read_text(encoding="utf-8") == once

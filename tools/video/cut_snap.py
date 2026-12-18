@@ -15,6 +15,7 @@ It is deterministic and needs only FFmpeg, so a pipeline can run it between
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import time
@@ -213,6 +214,12 @@ def remap_srt(text: str, old_cuts: list[dict], new_cuts: list[dict]) -> str:
 
 # --- tool ------------------------------------------------------------------
 
+def _write_atomic(path: Path, text: str) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+
+
 class CutSnap(BaseTool):
     name = "cut_snap"
     version = "0.1.0"
@@ -332,19 +339,31 @@ class CutSnap(BaseTool):
         if inputs.get("dry_run") or not changed:
             return ToolResult(success=True, data=data, duration_seconds=round(time.time() - started, 2))
 
+        # Build every output first, then write: a failure must never leave the subtitles
+        # retimed against cut points that were not saved (a rerun would shift them twice).
+        meta = ed.get("metadata")
+        if not isinstance(meta, dict):
+            meta = ed["metadata"] = {}
+        history = meta.get("cut_snap")
+        if not isinstance(history, list):
+            # An agent may have left a plain note here (e.g. "apply cut_snap downstream"); keep it.
+            history = [] if history in (None, "") else [{"note": history}]
+        history.append({"tool": f"{self.name}@{self.version}", "moves": [m for m in moves if "to" in m]})
+        meta["cut_snap"] = history
+        new_ed = json.dumps(ed, ensure_ascii=False, indent=2)
+        new_sub = old_sub = None
+        if sub_path:
+            old_sub = sub_path.read_text(encoding="utf-8")
+            new_sub = remap_srt(old_sub, old_cuts, ed["cuts"])
+
         shutil.copyfile(ed_path, ed_path.with_suffix(".pre-snap.json"))
         artifacts = [str(ed_path)]
         if sub_path:
-            text = sub_path.read_text(encoding="utf-8")
-            sub_path.with_name(sub_path.name + ".pre-snap").write_text(text, encoding="utf-8")
-            sub_path.write_text(remap_srt(text, old_cuts, ed["cuts"]), encoding="utf-8")
+            sub_path.with_name(sub_path.name + ".pre-snap").write_text(old_sub, encoding="utf-8")
+        _write_atomic(ed_path, new_ed)
+        if sub_path:
+            _write_atomic(sub_path, new_sub)
             artifacts.append(str(sub_path))
-        meta = ed.setdefault("metadata", {})
-        meta.setdefault("cut_snap", []).append({
-            "tool": f"{self.name}@{self.version}",
-            "moves": [m for m in moves if "to" in m],
-        })
-        ed_path.write_text(json.dumps(ed, ensure_ascii=False, indent=2), encoding="utf-8")
         return ToolResult(success=True, data=data, artifacts=artifacts,
                           duration_seconds=round(time.time() - started, 2))
 
