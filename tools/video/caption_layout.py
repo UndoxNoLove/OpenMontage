@@ -318,6 +318,33 @@ def layout_cues(cues: list[Cue], c: LayoutContract, measure: TextMeasure, reques
     return placed, notes
 
 
+def steady_groups(cues: list[Cue], seconds: float, gap: float = 0.35) -> list[list[int]]:
+    """Runs of back-to-back cues, each at most ``seconds`` long, that should share one position."""
+    groups: list[list[int]] = []
+    for i, cue in enumerate(cues):
+        g = groups[-1] if groups else None
+        if g and cue.start - cues[g[-1]].end < gap and cue.end - cues[g[0]].start <= seconds:
+            g.append(i)
+        else:
+            groups.append([i])
+    return groups
+
+
+def layout_steady(cues: list[Cue], c: LayoutContract, measure: TextMeasure, requested_size: Any,
+                  faces: dict[int, list[Box]], seconds: float) -> tuple[list[PlacedCue], list[str]]:
+    """Place cues so neighbours do not jump: every cue of a run avoids the faces seen during the whole run.
+    A run with no common free position falls back to placing each of its cues on its own."""
+    own, notes = layout_cues(cues, c, measure, requested_size, faces)
+    shared = {i: [f for j in g for f in faces.get(j, [])] for g in steady_groups(cues, seconds) for i in g}
+    together, _ = layout_cues(cues, c, measure, requested_size, shared)
+    out = list(own)
+    for g in steady_groups(cues, seconds):
+        if not any(together[i].violations for i in g):
+            for i in g:
+                out[i] = together[i]
+    return out, notes
+
+
 def face_core_box(c: "LayoutContract", f: Box) -> Box:
     """The part of a face that text may never cover: from the top of the box down to face_core of its
     height (brow, eyes, nose, mouth), without padding. Below it is the chin."""
@@ -625,6 +652,8 @@ class CaptionLayout(BaseTool):
             "caption_margin_v": {"type": "integer", "description": "Frame bottom to caption bottom, px."},
             "hook": {"type": "boolean", "default": True, "description": "Reserve the top hook band."},
             "avoid_faces": {"type": "boolean", "default": True},
+            "steady_seconds": {"type": "number", "description": "Back-to-back cues share one position in runs up to "
+                               "this long (word-by-word captions would otherwise jump around a moving face)."},
             "avoid_bands": {"type": "array", "items": {"type": "array", "items": {"type": "integer"}},
                             "description": "[[top, bottom], ...] in output px that captions may never touch, e.g. "
                                            "captions already burned into the footage."},
@@ -639,7 +668,8 @@ class CaptionLayout(BaseTool):
     resource_profile = ResourceProfile(cpu_cores=1, ram_mb=512, vram_mb=0, disk_mb=50, network_required=False)
     retry_policy = RetryPolicy(max_retries=0, retryable_errors=[])
     resume_support = ResumeSupport.FROM_START
-    idempotency_key_fields = ["operation", "subtitle_path", "video_path", "overlay_path", "style", "caption_margin_v", "avoid_bands"]
+    idempotency_key_fields = ["operation", "subtitle_path", "video_path", "overlay_path", "style", "caption_margin_v", "avoid_bands",
+                              "steady_seconds"]
     side_effects = ["writes the ASS file (layout)", "writes preflight frames and a contact sheet (preflight)"]
     user_visible_verification = ["Open the preflight contact sheet: captions low, hook on top, no face covered."]
 
@@ -677,7 +707,11 @@ class CaptionLayout(BaseTool):
                     f = Path(tmp) / f"{i}.png"
                     _frame(inputs["video_path"], (cue.start + cue.end) / 2, f)
                     faces[i] = detect_faces(f)
-        placed, notes = layout_cues(cues, c, measure, style.get("font_size"), faces)
+        steady = float(inputs.get("steady_seconds") or 0)
+        if steady:
+            placed, notes = layout_steady(cues, c, measure, style.get("font_size"), faces, steady)
+        else:
+            placed, notes = layout_cues(cues, c, measure, style.get("font_size"), faces)
         out = Path(inputs["output_path"])
         out.write_text(build_ass(placed, c, family, style), encoding="utf-8")
         lay = Path(inputs.get("layout_path") or out.with_suffix(".layout.json"))

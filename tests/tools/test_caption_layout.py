@@ -338,3 +338,16 @@ def test_band_alone_moves_the_caption(measure):
     c.avoid_bands = ((1390, 1442),)
     p = layout_cues([Cue(0, 1, "oi")], c, measure)[0][0]
     assert not p.violations and (p.box[3] <= 1390 or p.box[1] >= 1442)
+
+
+def test_word_by_word_captions_share_one_position(measure):
+    from tools.video.caption_layout import layout_steady, steady_groups
+    c = vertical_contract()
+    cues = [Cue(0, .3, "eu"), Cue(.3, .6, "vou"), Cue(.6, .9, "casar"), Cue(3, 3.3, "hoje")]
+    assert steady_groups(cues, 2.5) == [[0, 1, 2], [3]]
+    faces = {1: [(380, 1250, 700, 1500)]}            # the face crosses the caption only during one word
+    alone, _ = layout_cues(cues, c, measure, faces=faces)
+    assert len({p.bottom for p in alone[:3]}) == 2
+    placed, _ = layout_steady(cues, c, measure, None, faces, 2.5)
+    assert len({p.bottom for p in placed[:3]}) == 1 and placed[3].bottom == c.caption_bottom
+    assert not any(p.violations for p in placed)
