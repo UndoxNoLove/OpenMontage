@@ -230,7 +230,7 @@ def _doc_for(lines_per_cue, size=66):
     c = vertical_contract(1080, 1920, caption_margin_v=480, hook=True)
     cues = [{"start": i * 1.0, "end": i * 1.0 + 0.9, "lines": lines, "font_size": size, "bottom": 1440,
              "box": [0, 0, 0, 0], "center_x": c.center_x} for i, lines in enumerate(lines_per_cue)]
-    return {"contract": asdict(c), "font": {"path": path, "family": fam}, "cues": cues}
+    return {"contract": dict(asdict(c), center_x=c.center_x), "font": {"path": path, "family": fam}, "cues": cues}
 
 
 def test_remotion_props_keep_layout_and_split_words_by_line():
