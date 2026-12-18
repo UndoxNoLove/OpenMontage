@@ -300,6 +300,18 @@ def test_remotion_pop_shrinks_when_the_line_fills_the_width():
 
 
 
+def test_long_word_pop_keeps_the_space_beside_it():
+    """Real case: "uma águabacteriostática," — the scaled word covered the space."""
+    from tools.video.caption_layout import TextMeasure, remotion_props
+    doc = _doc_for([["uma água bacteriostática"]])
+    words = [[{"word": w, "start": i * 0.2, "end": i * 0.2 + 0.2} for i, w in enumerate("uma água bacteriostática".split())]]
+    meas = TextMeasure(doc["font"]["path"])
+    space = meas.width("a a", 66) - 2 * meas.width("a", 66)
+    for w in remotion_props(doc, words, "v.mp4", "f.otf", 30, 1.0)["cues"][0]["lines"][0]:
+        grown = meas.width(w["word"], 66) * (w["pop"] - 1) / 2
+        assert w["pop"] >= 1.0 and grown <= 0.45 * space
+
+
 def test_remotion_props_highlight_only_has_no_pop():
     from tools.video.caption_layout import remotion_props
     doc = _doc_for([["louco pra ver"]])

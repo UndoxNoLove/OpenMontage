@@ -19,7 +19,8 @@ import {
   useVideoConfig,
 } from "remotion";
 
-export interface LayoutWord { word: string; startMs: number; endMs: number }
+// pop: scale this word may reach without touching its neighbours; falls back to the cue's
+export interface LayoutWord { word: string; startMs: number; endMs: number; pop?: number }
 export interface LayoutCue {
   startMs: number; endMs: number;
   bottom: number; centerX: number;
@@ -94,7 +95,7 @@ const CueView: React.FC<{ cue: LayoutCue; p: LayoutCaptionVideoProps }> = ({ cue
                   style={{
                     display: "inline-block",
                     color: active ? p.highlightColor : p.color,
-                    transform: `scale(${1 + (cue.pop - 1) * s})`,
+                    transform: `scale(${1 + ((w.pop ?? cue.pop) - 1) * s})`,
                     transformOrigin: "50% 80%",
                   }}
                 >

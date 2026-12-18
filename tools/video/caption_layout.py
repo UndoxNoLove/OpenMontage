@@ -408,6 +408,15 @@ def remotion_props(doc: dict, cue_words: list[list[dict]], video_file: str, font
     a, d = ImageFont.truetype(doc["font"]["path"], 100).getmetrics()
     max_text_w = c["width"] - c["safe_left"] - c["safe_right"]
     want_pop = float(look.get("pop", 1.08)) if look.get("animate", True) else 1.0
+
+    def word_pop(token: str, size: int, in_line: int) -> float:
+        """A scaled word grows into the spaces beside it: keep at least 60% of each space, or a long
+        word touches its neighbours."""
+        if in_line == 1:
+            return want_pop
+        space = meas.width("a a", size) - 2 * meas.width("a", size)
+        return min(want_pop, 1 + 2 * 0.4 * max(0.0, space) / max(1, meas.width(token, size)))
+
     cues = []
     for i, (cue, words) in enumerate(zip(doc["cues"], cue_words)):
         tokens = [w["word"].strip() for w in words]
@@ -417,7 +426,8 @@ def remotion_props(doc: dict, cue_words: list[list[dict]], video_file: str, font
         for line in cue["lines"]:
             n = len(line.split())
             lines.append([{"word": w["word"].strip(), "startMs": round(w["start"] * 1000),
-                           "endMs": round(w["end"] * 1000)} for w in words[k:k + n]])
+                           "endMs": round(w["end"] * 1000), "pop": word_pop(w["word"].strip(), size, n)}
+                          for w in words[k:k + n]])
             k += n
         widest_line = max(meas.width(line, size, c["outline"]) for line in cue["lines"])
         widest_word = max(meas.width(t, size) for t in tokens)
@@ -426,6 +436,9 @@ def remotion_props(doc: dict, cue_words: list[list[dict]], video_file: str, font
                      "bottom": cue["bottom"], "centerX": cue["center_x"], "fontPx": round(size * 100 / (a + d), 2),
                      "lineHeightPx": size, "lineGapPx": round(size * c["line_gap"], 2), "lines": lines,
                      "pop": round(pop, 3)})
+        for line in lines:
+            for w in line:
+                w["pop"] = round(min(w["pop"], pop), 3)
     return {
         "width": c["width"], "height": c["height"], "fps": fps,
         "durationInFrames": max(1, round(duration_s * fps)),
