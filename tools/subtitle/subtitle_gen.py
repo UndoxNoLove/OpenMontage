@@ -277,8 +277,9 @@ class SubtitleGen(BaseTool):
             sp = float(c.get("speed", 1.0) or 1.0)
             inside = []
             for w in words:
-                mid = (w["start"] + w["end"]) / 2
-                if a <= mid < b:
+                # a word cut by an edge keeps its caption while part of it is still heard
+                overlap = min(w["end"], b) - max(w["start"], a)
+                if overlap >= min(0.08, max(w["end"] - w["start"], 0.0) / 2) and overlap > 0:
                     inside.append(dict(
                         w,
                         start=round(offset + (max(w["start"], a) - a) / sp, 3),

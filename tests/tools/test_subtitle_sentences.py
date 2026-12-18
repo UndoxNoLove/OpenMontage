@@ -70,3 +70,10 @@ def test_cuts_map_to_output_time_drop_removed_words_and_never_span_a_cut(tmp_pat
     assert "vocês família" not in srt                          # no cue across the junction
     # "família" starts 0.392 s into the second cut, which begins at 14.587 s of output
     assert "00:00:14,979 -->" in srt
+
+
+def test_word_cut_by_the_edge_keeps_its_caption():
+    words = _w(("Tô", 1.65, 2.05), ("louco", 2.05, 2.43), ("Certo?", 0.67, 1.07))
+    segs, dropped = SubtitleGen._apply_cuts([{"words": words}], [{"in_seconds": 1.93, "out_seconds": 10.0}])
+    assert [w["word"] for w in segs[0]["words"]] == ["Tô", "louco"] and dropped == 1
+    assert segs[0]["words"][0]["start"] == 0.0
