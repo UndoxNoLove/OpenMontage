@@ -77,6 +77,13 @@ class SubtitleGen(BaseTool):
                 "type": "number",
                 "description": "Start a new cue when the silence before a word is at least this long.",
             },
+            "min_cue_seconds": {
+                "type": "number",
+                "description": (
+                    "For very short cues (e.g. max_words_per_cue=1): a word gone before this long shares its cue "
+                    "with the next one, and a cue stays up until the next when the gap is small, so nothing flashes."
+                ),
+            },
             "cuts": {
                 "type": "array",
                 "description": (
@@ -100,7 +107,7 @@ class SubtitleGen(BaseTool):
     resource_profile = ResourceProfile(cpu_cores=1, ram_mb=128, vram_mb=0, disk_mb=10)
     idempotency_key_fields = [
         "segments", "format", "max_chars_per_line", "max_words_per_cue",
-        "highlight_style", "corrections", "break_on_sentence", "pause_break_seconds", "cuts",
+        "highlight_style", "corrections", "break_on_sentence", "pause_break_seconds", "cuts", "min_cue_seconds",
     ]
     side_effects = ["writes subtitle file to output_path"]
     user_visible_verification = [
@@ -137,7 +144,11 @@ class SubtitleGen(BaseTool):
             breaks["per_segment"] = True
 
         # Build cues from word-level timestamps
+        min_cue = float(inputs.get("min_cue_seconds") or 0)
+        breaks["min_cue"] = min_cue
         cues = self._build_cues(segments, max_words, max_chars, breaks)
+        if min_cue:
+            self._hold_cues(cues, min_cue)
 
         if fmt == "srt":
             content = self._render_srt(cues, highlight_style)
@@ -366,13 +377,29 @@ class SubtitleGen(BaseTool):
 
         for w in words:
             candidate = self._join_tokens([b["word"] for b in buf] + [w["word"].strip()])
-            if buf and (len(buf) >= max_words or len(candidate) > max_chars
+            full = len(buf) >= max_words
+            if full and breaks.get("min_cue") and len(buf) <= max_words:
+                full = w["start"] - buf[0]["start"] >= breaks["min_cue"]
+            if buf and (full or len(candidate) > max_chars
                         or self._starts_sentence(buf[-1], w, breaks)):
                 flush()
                 buf = []
             buf.append(w)
         flush()
         return cues
+
+    @staticmethod
+    def _hold_cues(cues: list[dict], min_cue: float, bridge: float = 0.3) -> None:
+        """Keep each cue (and its last word) up until the next one when the gap is short, and never under min_cue."""
+        for i, c in enumerate(cues):
+            nxt = cues[i + 1]["start"] if i + 1 < len(cues) else None
+            end = max(c["end"], c["start"] + min_cue)
+            if nxt is not None and nxt - end < bridge:
+                end = nxt
+            if end != c["end"]:
+                c["end"] = round(end, 3)
+                if c.get("words"):
+                    c["words"][-1]["end"] = c["end"]
 
     def _build_cues_legacy(
         self, segments: list[dict], max_words: int, max_chars: int

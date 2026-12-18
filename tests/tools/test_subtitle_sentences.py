@@ -99,3 +99,20 @@ def test_tokens_split_at_punctuation_are_one_word(tmp_path):
 def test_zero_length_word_inside_a_cut_is_kept(tmp_path):
     words = [{"word": "Original,", "start": 5.0, "end": 5.0}, {"word": "senhor.", "start": 5.0, "end": 5.2}]
     assert _cue_texts(tmp_path, words, cuts=[{"in_seconds": 4.0, "out_seconds": 6.0}]) == ["Original, senhor."]
+
+
+def test_one_word_at_a_time_never_flashes():
+    g = SubtitleGen()
+    words = _w(("Eu", 0.0, 0.2), ("a", 0.2, 0.24), ("vi", 0.24, 0.5), ("hoje.", 0.6, 0.9), ("Ali", 2.0, 2.0))
+    cues = g._build_cues([{"words": words}], 1, 42, {"sentence": True, "min_cue": 0.15})
+    g._hold_cues(cues, 0.15)
+    assert _texts(cues) == ["Eu", "a vi", "hoje.", "Ali"]
+    assert all(c["end"] - c["start"] >= 0.15 - 1e-9 for c in cues)
+    assert cues[1]["end"] == cues[2]["start"]            # short gap: no blink
+    assert cues[2]["end"] < cues[3]["start"]             # real pause: the screen clears
+    assert cues[1]["words"][-1]["end"] == cues[1]["end"]  # the highlight holds with the cue
+
+
+def test_one_word_without_min_cue_is_plain():
+    cues = SubtitleGen()._build_cues([{"words": WORDS[:5]}], 1, 42, {"sentence": True})
+    assert _texts(cues) == ["esse", "carro", "Como", "vocês", "sabem,"]
