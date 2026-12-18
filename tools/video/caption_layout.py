@@ -366,6 +366,57 @@ def layout_document(placed: list[PlacedCue], c: LayoutContract, family: str, fon
 
 
 # ---------------------------------------------------------------------------
+# Remotion: the same layout, animated (LayoutCaptionVideo composition)
+# ---------------------------------------------------------------------------
+
+def remotion_props(doc: dict, cue_words: list[list[dict]], video_file: str, font_file: str,
+                   fps: float, duration_s: float, look: dict | None = None) -> dict:
+    """Props for remotion-composer's LayoutCaptionVideo: lines, size and position come from the
+    layout document unchanged; Remotion only animates (active-word highlight and pop).
+
+    ``cue_words``: per cue, its words in output seconds ({word, start, end}), in the same order as
+    the layout cues (subtitle_gen json). Lines are split back into those words; a mismatch is an
+    error, never a silent re-wrap. The pop is limited per cue so the widest line, with its widest
+    word scaled, still fits the contract's text width.
+    """
+    look = dict(look or {})
+    c = doc["contract"]
+    if len(cue_words) != len(doc["cues"]):
+        raise ValueError(f"{len(cue_words)} word groups for {len(doc['cues'])} layout cues")
+    meas = TextMeasure(doc["font"]["path"])
+    from PIL import ImageFont
+    a, d = ImageFont.truetype(doc["font"]["path"], 100).getmetrics()
+    max_text_w = c["width"] - c["safe_left"] - c["safe_right"]
+    want_pop = float(look.get("pop", 1.08))
+    cues = []
+    for i, (cue, words) in enumerate(zip(doc["cues"], cue_words)):
+        tokens = [w["word"].strip() for w in words]
+        if [t for line in cue["lines"] for t in line.split()] != tokens:
+            raise ValueError(f"cue {i}: lines {cue['lines']} do not match words {tokens}")
+        size, k, lines = cue["font_size"], 0, []
+        for line in cue["lines"]:
+            n = len(line.split())
+            lines.append([{"word": w["word"].strip(), "startMs": round(w["start"] * 1000),
+                           "endMs": round(w["end"] * 1000)} for w in words[k:k + n]])
+            k += n
+        widest_line = max(meas.width(line, size, c["outline"]) for line in cue["lines"])
+        widest_word = max(meas.width(t, size) for t in tokens)
+        pop = max(1.0, min(want_pop, 1 + (max_text_w - widest_line) / max(1, widest_word)))
+        cues.append({"startMs": round(cue["start"] * 1000), "endMs": round(cue["end"] * 1000),
+                     "bottom": cue["bottom"], "centerX": cue["center_x"], "fontPx": round(size * 100 / (a + d), 2),
+                     "lineHeightPx": size, "lineGapPx": round(size * c["line_gap"], 2), "lines": lines,
+                     "pop": round(pop, 3)})
+    return {
+        "width": c["width"], "height": c["height"], "fps": fps,
+        "durationInFrames": max(1, round(duration_s * fps)),
+        "videoFile": video_file, "fontFile": font_file,
+        "color": look.get("color", "#FFFFFF"), "highlightColor": look.get("highlight_color", "#FFD400"),
+        "outlineColor": look.get("outline_color", "#000000"), "outlinePx": c["outline"],
+        "cues": cues,
+    }
+
+
+# ---------------------------------------------------------------------------
 # Visual preflight
 # ---------------------------------------------------------------------------
 
