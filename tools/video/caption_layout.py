@@ -381,12 +381,21 @@ def _ass_filter(path: str) -> str:
     return "ass='" + str(Path(path).resolve()).replace("\\", "/").replace(":", "\\:").replace("'", "\\'") + "'"
 
 
-def text_box(clean: Path, rendered: Path, threshold: int = 48) -> Box | None:
-    """Bounding box of what differs between a clean frame and the same frame with text."""
-    from PIL import Image, ImageChops
+def text_box(clean: Path, rendered: Path, threshold: int = 48, min_feature: int = 5) -> Box | None:
+    """Bounding box of what differs between a clean frame and the same frame with text.
+
+    The two frames come from separate encodes, so a few isolated pixels differ by more than the
+    threshold anywhere in the frame. One such speck stretched a hook box from y 254 down into the
+    caption (y 1393) and reported a collision that was not on screen. A morphological opening
+    (min then max filter, ``min_feature`` px) removes specks thinner than that; outlined text
+    strokes are far thicker, so the text box is unchanged.
+    """
+    from PIL import Image, ImageChops, ImageFilter
     a = Image.open(clean).convert("L")
     b = Image.open(rendered).convert("L")
     d = ImageChops.difference(a, b).point(lambda v: 255 if v > threshold else 0)
+    if min_feature > 1:
+        d = d.filter(ImageFilter.MinFilter(min_feature)).filter(ImageFilter.MaxFilter(min_feature))
     return d.getbbox()
 
 

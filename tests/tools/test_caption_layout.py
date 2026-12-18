@@ -207,3 +207,17 @@ def test_burn_subtitles_keeps_an_authored_ass(tmp_path: Path):
     assert r.success, r.error
     assert r.data["renderer"] == "libass:ass-as-authored"
     assert "force_style" not in r.data["video_filter"]
+
+
+def test_text_box_ignores_encoding_specks(tmp_path):
+    """A 1-px encoding speck far from the text must not stretch the box (false hook/caption collision)."""
+    from PIL import Image, ImageDraw
+    from tools.video.caption_layout import text_box
+    clean = Image.new("RGB", (1080, 1920), (20, 20, 20))
+    text = clean.copy()
+    ImageDraw.Draw(text).rectangle([150, 255, 925, 395], fill=(255, 255, 255))   # hook block
+    text.putpixel((540, 1380), (255, 255, 255))                                 # speck near the caption
+    text.paste((255, 255, 255), (300, 1700, 302, 1702))                         # 2x2 speck
+    a, b = tmp_path / "a.png", tmp_path / "b.png"
+    clean.save(a); text.save(b)
+    assert text_box(a, b) == (150, 255, 926, 396)
