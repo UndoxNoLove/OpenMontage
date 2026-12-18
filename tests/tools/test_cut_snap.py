@@ -138,3 +138,45 @@ def test_tool_keeps_a_plain_note_already_in_metadata(tmp_path: Path):
     second = CutSnap().execute({"edit_decisions_path": str(path)})  # already on pauses: nothing moves
     assert second.success, second.error
     assert srt.read_text(encoding="utf-8") == once
+
+
+def _tone(segments, total, hop=0.01):
+    """dB track: speech at -15 inside segments, -60 elsewhere."""
+    return [-15.0 if any(a <= i * hop < b for a, b in segments) else -60.0 for i in range(int(total / hop))]
+
+
+def test_snap_does_not_drop_a_kept_word():
+    """Real case: out 18.00 after "De tudo." moved back to the gap before "De" (17.66)."""
+    from tools.video.cut_snap import snap_point, word_reach
+    words = [{"word": "verde.", "start": 1.04, "end": 1.36}, {"word": "De", "start": 1.7, "end": 1.85},
+             {"word": "tudo.", "start": 1.85, "end": 2.0}, {"word": "Então", "start": 2.6, "end": 3.0}]
+    lv = _tone([(0.2, 1.55), (1.7, 2.1), (2.6, 3.4)], 3.6)
+    kw = dict(window=0.6, min_pause=0.1, pad=0.0)
+    r = snap_point(lv, 0.0, 0.01, 1.8 + 0.05, "out", reach=word_reach(words, 2.0, "out"), **kw)
+    assert r["confidence"] == "pause" and 1.85 <= r["to"] <= 2.75
+
+
+def test_no_pause_without_losing_a_word_stays_put_and_is_flagged():
+    from tools.video.cut_snap import snap_point
+    lv = _tone([(0.2, 1.2), (1.5, 3.4)], 3.6)
+    r = snap_point(lv, 0.0, 0.01, 1.7, "out", window=0.6, min_pause=0.1, pad=0.0, reach=(1.6, 1.8))
+    assert r["confidence"] == "weak" and r["to"] == 1.7
+
+
+def test_word_reach_sides():
+    from tools.video.cut_snap import word_reach
+    words = [{"start": 1.0, "end": 1.5}, {"start": 2.0, "end": 2.5}]
+    lo, hi = word_reach(words, 1.7, "out", tol=0.1)
+    assert (round(lo, 2), round(hi, 2)) == (1.4, 2.1)
+
+
+def test_close_gaps_only_joins_tiny_skips_of_one_source():
+    from tools.video.cut_snap import close_gaps
+    cuts = [{"id": "a", "source": "x", "in_seconds": 1.0, "out_seconds": 7.98},
+            {"id": "b", "source": "x", "in_seconds": 8.12, "out_seconds": 10.0},
+            {"id": "c", "source": "x", "in_seconds": 13.0, "out_seconds": 15.0},
+            {"id": "d", "source": "y", "in_seconds": 15.1, "out_seconds": 16.0}]
+    closed = close_gaps(cuts, 0.25)
+    assert [c["cut"] for c in closed] == ["a"] and cuts[0]["out_seconds"] == 8.12
+    assert cuts[1]["out_seconds"] == 10.0 and cuts[2]["out_seconds"] == 15.0
+    assert close_gaps(cuts, 0.0) == []

@@ -90,7 +90,7 @@ def find_pauses(levels: list[float], t0: float, hop: float, threshold: float,
 
 def snap_point(levels: list[float], t0: float, hop: float, target: float, kind: str,
                *, window: float, min_pause: float, pad: float,
-               min_phrase: float = 0.45) -> dict[str, Any]:
+               min_phrase: float = 0.45, reach: tuple[float, float] | None = None) -> dict[str, Any]:
     """Move ``target`` to the nearest pause edge.
 
     An in-point goes to the end of a pause (just before speech starts); an
@@ -103,6 +103,10 @@ def snap_point(levels: list[float], t0: float, hop: float, target: float, kind: 
     between two pauses, nor close on one: an in-point whose following speech,
     or an out-point whose preceding speech, is shorter than ``min_phrase`` is
     passed over when another pause is in reach.
+
+    ``reach`` (from ``word_reach``) bounds where the point may land, so a snap never
+    drops a word the edit kept nor lets in one it left out. With no pause inside it
+    the point stays where the edit put it, flagged as weak.
     """
     sm = smooth(levels)
     thr = quiet_threshold(sm)
@@ -135,18 +139,59 @@ def snap_point(levels: list[float], t0: float, hop: float, target: float, kind: 
             lo, hi = max(p.start, target - window), min(p.end, target + window)
             return min(max(edge(p), lo), hi)
 
+        if reach is not None:
+            pauses = [p for p in (pauses + [every[j] for j in near if every[j] not in pauses])
+                      if reach[0] <= placed(p) <= reach[1]]
+            if not pauses:
+                return {"kind": kind, "from": target, "to": target, "confidence": "weak",
+                        "reason": "every pause in reach would drop or add a word",
+                        "reach": [round(reach[0], 3), round(reach[1], 3)], "threshold_db": round(thr, 1)}
         best = min(pauses, key=lambda p: abs(placed(p) - target))
         new = placed(best)
         return {"kind": kind, "from": target, "to": round(new, 3), "confidence": "pause",
                     "pause": [round(best.start, 3), round(best.end, 3)], "threshold_db": round(thr, 1)}
-    lo = max(0, int(round((target - window - t0) / hop)))
-    hi = min(len(sm), int(round((target + window - t0) / hop)) + 1)
+    first, last = target - window, target + window
+    if reach is not None:
+        first, last = max(first, reach[0]), min(last, reach[1])
+    lo = max(0, int(round((first - t0) / hop)))
+    hi = min(len(sm), int(round((last - t0) / hop)) + 1)
     if lo >= hi:
         return {"kind": kind, "from": target, "to": target, "confidence": "unchanged",
                 "threshold_db": round(thr, 1)}
     i = min(range(lo, hi), key=lambda k: (sm[k], abs(t0 + k * hop - target)))
     return {"kind": kind, "from": target, "to": round(t0 + i * hop, 3), "confidence": "weak",
             "level_db": round(sm[i], 1), "threshold_db": round(thr, 1)}
+
+
+def word_reach(words: list[dict], target: float, kind: str, tol: float = 0.15) -> tuple[float, float]:
+    """Where a cut point may land without changing which words the cut keeps.
+
+    A word belongs to the side of ``target`` its midpoint is on. The point may enter
+    a neighbouring word by ``tol``, the usual error of word timestamps.
+    """
+    before = [w for w in words if (w["start"] + w["end"]) / 2 <= target]
+    after = [w for w in words if (w["start"] + w["end"]) / 2 > target]
+    lo = max(w["end"] for w in before) - tol if before else float("-inf")
+    hi = min(w["start"] for w in after) + tol if after else float("inf")
+    # Words kept by the cut are protected; overlapping timestamps must not empty the range.
+    return (min(lo, target), max(hi, target))
+
+
+def close_gaps(cuts: list[dict], gap: float) -> list[dict[str, Any]]:
+    """Make consecutive cuts of one source continuous when they skip less than ``gap`` seconds.
+
+    Removing a tenth of a second only adds a visible jump. The earlier cut is extended to
+    where the next one starts, so the number of cuts and their order do not change.
+    """
+    closed = []
+    for i, (a, b) in enumerate(zip(cuts, cuts[1:])):
+        skip = float(b["in_seconds"]) - float(a["out_seconds"])
+        same = a.get("source") == b.get("source") and (a.get("speed") or 1.0) == (b.get("speed") or 1.0)
+        if (same and a.get("layer", "primary") == b.get("layer", "primary") == "primary"
+                and skip != 0 and abs(skip) < gap and float(b["in_seconds"]) > float(a["in_seconds"])):
+            closed.append({"index": i, "cut": a.get("id"), "closed_gap": round(skip, 3), "at": b["in_seconds"]})
+            a["out_seconds"] = b["in_seconds"]
+    return closed
 
 
 # --- subtitles -------------------------------------------------------------
@@ -222,7 +267,7 @@ def _write_atomic(path: Path, text: str) -> None:
 
 class CutSnap(BaseTool):
     name = "cut_snap"
-    version = "0.1.0"
+    version = "0.2.0"
     tier = ToolTier.CORE
     capability = "video_post"
     provider = "ffmpeg"
@@ -251,6 +296,12 @@ class CutSnap(BaseTool):
                           "description": "Shortest quiet stretch that counts as a pause, in seconds."},
             "pad": {"type": "number", "default": 0.06, "minimum": 0.0,
                     "description": "Room kept between a cut and the nearest speech, in seconds."},
+            "words_path": {"type": "string",
+                           "description": "JSON with word timestamps in source seconds ({words: [{word, start, end}]}). "
+                                          "When given, a snap never drops a word the edit kept nor adds one it left out. "
+                                          "Only for edits whose cuts all come from that one source."},
+            "close_gap": {"type": "number", "default": 0.0, "minimum": 0.0,
+                          "description": "Join consecutive cuts of one source that skip less than this, in seconds."},
             "dry_run": {"type": "boolean", "default": False,
                         "description": "Report the moves without writing anything."},
         },
@@ -260,7 +311,8 @@ class CutSnap(BaseTool):
                                        network_required=False)
     retry_policy = RetryPolicy(max_retries=1, retryable_errors=["FFmpeg error"])
     resume_support = ResumeSupport.FROM_START
-    idempotency_key_fields = ["edit_decisions_path", "search_window", "min_pause", "pad", "dry_run"]
+    idempotency_key_fields = ["edit_decisions_path", "search_window", "min_pause", "pad", "words_path",
+                              "close_gap", "dry_run"]
     side_effects = [
         "rewrites edit_decisions cut points (backup kept as *.pre-snap.json)",
         "rewrites the subtitle file named in edit_decisions.subtitles.source (backup *.pre-snap)",
@@ -297,8 +349,14 @@ class CutSnap(BaseTool):
 
         ed = json.loads(ed_path.read_text(encoding="utf-8"))
         old_cuts = [dict(c) for c in ed.get("cuts", [])]
+        words = None
+        if inputs.get("words_path"):
+            raw = json.loads(Path(inputs["words_path"]).read_text(encoding="utf-8"))
+            words = raw["words"] if isinstance(raw, dict) else raw
+            if len({c.get("source") for c in old_cuts}) > 1:
+                return ToolResult(success=False, error="words_path covers one source; this edit uses several")
         moves = []
-        for cut in ed.get("cuts", []):
+        for index, cut in enumerate(ed.get("cuts", [])):
             source = Path(str(cut.get("source", "")))
             if not source.is_absolute():
                 source = project_dir / source
@@ -315,15 +373,20 @@ class CutSnap(BaseTool):
                 if not lv:
                     return ToolResult(success=False, error=f"FFmpeg error: no audio measured in {source}")
                 move = snap_point(lv, t0, HOP, target, kind, window=window,
-                                  min_pause=min_pause, pad=pad)
+                                  min_pause=min_pause, pad=pad,
+                                  reach=word_reach(words, target, kind) if words else None)
+                move["index"] = index
                 move["cut"] = cut.get("id")
                 moves.append(move)
                 cut[key] = move["to"]
             if float(cut["out_seconds"]) - float(cut["in_seconds"]) < 0.2:
                 return ToolResult(success=False, error=f"cut {cut.get('id')} collapsed after snapping")
 
-        review = [m for m in moves if m.get("confidence") in ("weak", "noisy", "unchanged")]
-        changed = any(m.get("to") is not None and m["to"] != m["from"] for m in moves)
+        closed = close_gaps(ed.get("cuts", []), float(inputs.get("close_gap") or 0.0))
+        # a point inside a closed gap is no longer a cut: nothing to review there
+        inner = {("out", m["index"]) for m in closed} | {("in", m["index"] + 1) for m in closed}
+        review = [m for m in moves if (m.get("kind"), m.get("index")) not in inner and m.get("confidence") in ("weak", "noisy", "unchanged")]
+        changed = any(m.get("to") is not None and m["to"] != m["from"] for m in moves) or bool(closed)
         sub_note = None
         subs = ed.get("subtitles") or {}
         sub_path = None
@@ -335,7 +398,7 @@ class CutSnap(BaseTool):
                 sub_note = f"subtitles not retimed: {sub_path} is not an existing .srt"
                 sub_path = None
 
-        data = {"moves": moves, "changed": changed, "needs_review": review, "subtitles": str(sub_path) if sub_path else sub_note}
+        data = {"moves": moves, "closed_gaps": closed, "changed": changed, "needs_review": review, "subtitles": str(sub_path) if sub_path else sub_note}
         if inputs.get("dry_run") or not changed:
             return ToolResult(success=True, data=data, duration_seconds=round(time.time() - started, 2))
 
@@ -348,7 +411,8 @@ class CutSnap(BaseTool):
         if not isinstance(history, list):
             # An agent may have left a plain note here (e.g. "apply cut_snap downstream"); keep it.
             history = [] if history in (None, "") else [{"note": history}]
-        history.append({"tool": f"{self.name}@{self.version}", "moves": [m for m in moves if "to" in m]})
+        history.append({"tool": f"{self.name}@{self.version}", "moves": [m for m in moves if "to" in m],
+                        "closed_gaps": closed})
         meta["cut_snap"] = history
         new_ed = json.dumps(ed, ensure_ascii=False, indent=2)
         new_sub = old_sub = None
@@ -368,10 +432,16 @@ class CutSnap(BaseTool):
                           duration_seconds=round(time.time() - started, 2))
 
 
-if __name__ == "__main__":  # python -m tools.video.cut_snap <edit_decisions.json> [--dry-run]
+if __name__ == "__main__":  # python -m tools.video.cut_snap <edit_decisions.json> [--words=w.json] [--close-gap=0.25] [--dry-run]
     import sys
 
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
-    result = CutSnap().execute({"edit_decisions_path": args[0], "dry_run": "--dry-run" in sys.argv})
+    opts = dict(a[2:].split("=", 1) for a in sys.argv[1:] if a.startswith("--") and "=" in a)
+    request: dict[str, Any] = {"edit_decisions_path": args[0], "dry_run": "--dry-run" in sys.argv}
+    if opts.get("words"):
+        request["words_path"] = opts["words"]
+    if opts.get("close-gap"):
+        request["close_gap"] = float(opts["close-gap"])
+    result = CutSnap().execute(request)
     print(json.dumps(result.data if result.success else {"error": result.error}, ensure_ascii=False, indent=2))
     sys.exit(0 if result.success else 1)
