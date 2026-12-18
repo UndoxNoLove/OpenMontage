@@ -263,3 +263,12 @@ def test_remotion_pop_shrinks_when_the_line_fills_the_width():
     words = [[{"word": w, "start": 0, "end": 0.5} for w in long.split()]]
     p = remotion_props(doc, words, "v.mp4", "f.otf", 30, 1.0)
     assert p["cues"][0]["pop"] < 1.08
+
+
+
+def test_remotion_props_highlight_only_has_no_pop():
+    from tools.video.caption_layout import remotion_props
+    doc = _doc_for([["louco pra ver"]])
+    words = [[{"word": w, "start": i * 0.2, "end": i * 0.2 + 0.2} for i, w in enumerate("louco pra ver".split())]]
+    p = remotion_props(doc, words, "v.mp4", "f.otf", 30, 1.0, {"animate": False})
+    assert p["animate"] is False and p["cues"][0]["pop"] == 1.0
