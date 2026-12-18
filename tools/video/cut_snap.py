@@ -137,6 +137,8 @@ def snap_point(levels: list[float], t0: float, hop: float, target: float, kind: 
             # Stay within reach; a pause that only touches the window is still
             # usable, with the point clamped inside it.
             lo, hi = max(p.start, target - window), min(p.end, target + window)
+            if reach is not None and max(lo, reach[0]) <= min(hi, reach[1]):
+                lo, hi = max(lo, reach[0]), min(hi, reach[1])
             return min(max(edge(p), lo), hi)
 
         if reach is not None:
@@ -167,12 +169,16 @@ def word_reach(words: list[dict], target: float, kind: str, tol: float = 0.15) -
     """Where a cut point may land without changing which words the cut keeps.
 
     A word belongs to the side of ``target`` its midpoint is on. The point may enter
-    a neighbouring word by ``tol``, the usual error of word timestamps.
+    a neighbouring word by ``tol``, the usual error of word timestamps, but never by
+    more than 40% of that word: a short "I'll" lasts about as long as ``tol``.
     """
+    def slack(w: dict) -> float:
+        return min(tol, 0.4 * max(w["end"] - w["start"], 0.0))
+
     before = [w for w in words if (w["start"] + w["end"]) / 2 <= target]
     after = [w for w in words if (w["start"] + w["end"]) / 2 > target]
-    lo = max(w["end"] for w in before) - tol if before else float("-inf")
-    hi = min(w["start"] for w in after) + tol if after else float("inf")
+    lo = max(w["end"] - slack(w) for w in before) if before else float("-inf")
+    hi = min(w["start"] + slack(w) for w in after) if after else float("inf")
     # Words kept by the cut are protected; overlapping timestamps must not empty the range.
     return (min(lo, target), max(hi, target))
 

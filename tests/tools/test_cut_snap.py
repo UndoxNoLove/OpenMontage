@@ -180,3 +180,14 @@ def test_close_gaps_only_joins_tiny_skips_of_one_source():
     assert [c["cut"] for c in closed] == ["a"] and cuts[0]["out_seconds"] == 8.12
     assert cuts[1]["out_seconds"] == 10.0 and cuts[2]["out_seconds"] == 15.0
     assert close_gaps(cuts, 0.0) == []
+
+
+def test_short_word_at_the_start_is_not_clipped():
+    """Real case: in 8.76 moved to 8.87 and the 0.16 s word "Vou" was lost."""
+    from tools.video.cut_snap import snap_point, word_reach
+    words = [{"word": "Enfim.", "start": 0.40, "end": 0.72}, {"word": "Vou", "start": 0.76, "end": 0.92},
+             {"word": "ter", "start": 0.92, "end": 1.12}]
+    reach = word_reach(words, 0.76, "in")
+    lv = _tone([(0.0, 0.82), (0.93, 1.6)], 1.7)
+    r = snap_point(lv, 0.0, 0.01, 0.76, "in", window=0.6, min_pause=0.1, pad=0.06, reach=reach)
+    assert r["to"] <= 0.76 + 0.4 * 0.16 + 1e-6
