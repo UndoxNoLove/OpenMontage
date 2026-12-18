@@ -77,6 +77,8 @@ class LayoutContract:
     # farthest a caption travels to clear a face before sitting on the chin is preferred
     face_max_move: int = 280
     gap: int = 24               # minimum distance between caption block and hook band
+    # (top, bottom) strips that captions may never touch, e.g. where the footage has its own burned-in captions
+    avoid_bands: tuple[tuple[int, int], ...] = ()
 
     @property
     def max_text_width(self) -> int:
@@ -248,6 +250,10 @@ def _intersects(a: Box, b: Box) -> bool:
     return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
 
 
+def in_avoid_band(c: LayoutContract, box: Box) -> bool:
+    return any(box[1] < b and box[3] > a for a, b in c.avoid_bands)
+
+
 def _block_box(c: LayoutContract, measure: TextMeasure, lines: list[str], size: int, bottom: int) -> Box:
     w = max(measure.width(x, size, c.outline) for x in lines)
     h = block_height(c, size, len(lines))
@@ -284,10 +290,11 @@ def layout_cues(cues: list[Cue], c: LayoutContract, measure: TextMeasure, reques
         moved = over_chin = False
         fboxes = [(f[0] - c.face_pad, f[1] - c.face_pad, f[2] + c.face_pad, f[3] + c.face_pad)
                   for f in (faces or {}).get(i, [])]
-        if any(_intersects(box, f) for f in fboxes):
+        if any(_intersects(box, f) for f in fboxes) or in_avoid_band(c, box):
             # Candidates, nearest first: everything between the lowest allowed bottom and the hook band.
             top_limit = (c.hook_band[1] if c.hook_band else c.safe_top) + c.gap + h
-            cands = [bottom] + sorted(range(top_limit, c.lowest_bottom + 1, 8), key=lambda b: abs(b - bottom))
+            cands = [bottom] + sorted({*range(top_limit, c.lowest_bottom + 1, 8), c.lowest_bottom}, key=lambda b: abs(b - bottom))
+            cands = [b for b in cands if not in_avoid_band(c, (0, b - h, c.width, b))]
             # 1) clear of the whole face, close to the preferred base; 2) on the chin and neck, never on the
             # face core (close selfie, GoPro); 3) and 4) the same two, at any distance. A far jump usually
             # lands on the forehead, which reads worse than the chin. Chin placements are recorded per cue.
@@ -302,7 +309,9 @@ def layout_cues(cues: list[Cue], c: LayoutContract, measure: TextMeasure, reques
                     box = _block_box(c, measure, lines, size, spot)
                     break
             else:
-                viol.append("face_obstruction")
+                viol.append("no_free_position" if not cands else "face_obstruction")
+        if in_avoid_band(c, box):
+            viol.append("caption_in_avoid_band")
         if box[0] < c.safe_left or box[2] > c.width - c.safe_right:
             viol.append("outside_safe_area")
         placed.append(PlacedCue(cue.start, cue.end, lines, size, bottom, box, moved, viol, over_chin))
@@ -517,6 +526,9 @@ def check_box(c: LayoutContract, box: Box | None, *, kind: str = "caption", face
     if kind == "caption":
         if c.hook_band and y0 < c.hook_band[1]:
             v.append("caption_in_hook_band")
+        # measured boxes include a couple of antialiased rows
+        if in_avoid_band(c, (x0, y0 + 2, x1, y1 - 2)):
+            v.append("caption_in_avoid_band")
         lines = max_lines or c.max_lines
         if (y1 - y0) > block_height(c, c.font_max, lines) * 1.25:
             v.append("oversized_caption")
@@ -613,6 +625,9 @@ class CaptionLayout(BaseTool):
             "caption_margin_v": {"type": "integer", "description": "Frame bottom to caption bottom, px."},
             "hook": {"type": "boolean", "default": True, "description": "Reserve the top hook band."},
             "avoid_faces": {"type": "boolean", "default": True},
+            "avoid_bands": {"type": "array", "items": {"type": "array", "items": {"type": "integer"}},
+                            "description": "[[top, bottom], ...] in output px that captions may never touch, e.g. "
+                                           "captions already burned into the footage."},
             "overlay_path": {"type": "string", "description": "ASS or rendered video to check (preflight)."},
             "overlay_is_video": {"type": "boolean", "default": False},
             "kind": {"type": "string", "enum": ["caption", "hook"], "default": "caption"},
@@ -624,7 +639,7 @@ class CaptionLayout(BaseTool):
     resource_profile = ResourceProfile(cpu_cores=1, ram_mb=512, vram_mb=0, disk_mb=50, network_required=False)
     retry_policy = RetryPolicy(max_retries=0, retryable_errors=[])
     resume_support = ResumeSupport.FROM_START
-    idempotency_key_fields = ["operation", "subtitle_path", "video_path", "overlay_path", "style", "caption_margin_v"]
+    idempotency_key_fields = ["operation", "subtitle_path", "video_path", "overlay_path", "style", "caption_margin_v", "avoid_bands"]
     side_effects = ["writes the ASS file (layout)", "writes preflight frames and a contact sheet (preflight)"]
     user_visible_verification = ["Open the preflight contact sheet: captions low, hook on top, no face covered."]
 
@@ -632,6 +647,7 @@ class CaptionLayout(BaseTool):
         started = time.time()
         c = vertical_contract(int(inputs.get("width", 1080)), int(inputs.get("height", 1920)),
                               caption_margin_v=inputs.get("caption_margin_v"), hook=bool(inputs.get("hook", True)))
+        c.avoid_bands = tuple((int(a), int(b)) for a, b in inputs.get("avoid_bands") or [])
         try:
             if inputs["operation"] == "layout":
                 data = self._layout(inputs, c)
