@@ -135,6 +135,17 @@ def test_close_selfie_puts_caption_on_the_chin_never_on_the_face_core(measure):
     assert p.bottom == c.caption_bottom              # nearest to the preferred base
 
 
+def test_chin_is_preferred_over_a_far_jump_to_the_forehead(measure):
+    """Real case: the only fully clear spot was 600 px up, on the hairline."""
+    from tools.video.caption_layout import face_core_box
+    c = vertical_contract()
+    face = (240, 860, 840, 1440)
+    placed, _ = layout_cues([Cue(0, 1, "amarelo, rosa, laranja")], c, measure, faces={0: [face]})
+    p = placed[0]
+    assert p.over_chin and not p.violations
+    assert p.box[1] >= face_core_box(c, face)[3] and abs(p.bottom - c.caption_bottom) <= c.face_max_move
+
+
 def test_preflight_face_rule_matches_layout():
     from tools.video.caption_layout import check_box
     c = vertical_contract()

@@ -74,6 +74,8 @@ class LayoutContract:
     face_pad: int = 24
     # share of the face box, from the top, that text may never cover (brow to mouth); below it is the chin
     face_core: float = 0.8
+    # farthest a caption travels to clear a face before sitting on the chin is preferred
+    face_max_move: int = 280
     gap: int = 24               # minimum distance between caption block and hook band
 
     @property
@@ -110,7 +112,7 @@ def vertical_contract(width: int = 1080, height: int = 1920, *, caption_margin_v
         safe_left=round(60 * sx), safe_right=round(120 * sx),
         hook_band=(round(220 * sy), round(600 * sy)) if hook else None,
         font_min=round(48 * sx), font_max=round(84 * sx), font_default=round(66 * sx),
-        outline=max(2, round(5 * sx)), face_pad=round(24 * sx), gap=round(24 * sy),
+        outline=max(2, round(5 * sx)), face_pad=round(24 * sx), face_max_move=round(280 * sy), gap=round(24 * sy),
     )
     c.caption_bottom = height - (round(480 * sy) if caption_margin_v is None else int(caption_margin_v))
     c.caption_bottom = clamp_bottom(c, c.caption_bottom, block_h=block_height(c, c.font_max, c.max_lines))
@@ -286,22 +288,21 @@ def layout_cues(cues: list[Cue], c: LayoutContract, measure: TextMeasure, reques
             # Candidates, nearest first: everything between the lowest allowed bottom and the hook band.
             top_limit = (c.hook_band[1] if c.hook_band else c.safe_top) + c.gap + h
             cands = [bottom] + sorted(range(top_limit, c.lowest_bottom + 1, 8), key=lambda b: abs(b - bottom))
-            for b in cands:
-                cand = _block_box(c, measure, lines, size, b)
-                if not any(_intersects(cand, f) for f in fboxes):
-                    bottom, box, moved = b, cand, True
+            # 1) clear of the whole face, close to the preferred base; 2) on the chin and neck, never on the
+            # face core (close selfie, GoPro); 3) and 4) the same two, at any distance. A far jump usually
+            # lands on the forehead, which reads worse than the chin. Chin placements are recorded per cue.
+            cores = [face_core_box(c, f) for f in (faces or {}).get(i, [])]
+            preferred = bottom
+            for limit, avoid, chin in ((c.face_max_move, fboxes, False), (c.face_max_move, cores, True),
+                                       (c.height, fboxes, False), (c.height, cores, True)):
+                spot = next((b for b in cands if abs(b - preferred) <= limit and not any(
+                    _intersects(_block_box(c, measure, lines, size, b), f) for f in avoid)), None)
+                if spot is not None:
+                    bottom, moved, over_chin = spot, True, chin
+                    box = _block_box(c, measure, lines, size, spot)
                     break
             else:
-                # The face fills the frame (close selfie, GoPro): no spot clears the whole box. Text may sit on the
-                # chin and neck, never on the face core; nearest to the preferred base first. Recorded per cue.
-                cores = [face_core_box(c, f) for f in (faces or {}).get(i, [])]
-                for b in cands:
-                    cand = _block_box(c, measure, lines, size, b)
-                    if not any(_intersects(cand, f) for f in cores):
-                        bottom, box, moved, over_chin = b, cand, True, True
-                        break
-                else:
-                    viol.append("face_obstruction")
+                viol.append("face_obstruction")
         if box[0] < c.safe_left or box[2] > c.width - c.safe_right:
             viol.append("outside_safe_area")
         placed.append(PlacedCue(cue.start, cue.end, lines, size, bottom, box, moved, viol, over_chin))
