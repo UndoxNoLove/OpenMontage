@@ -351,3 +351,33 @@ def test_word_by_word_captions_share_one_position(measure):
     placed, _ = layout_steady(cues, c, measure, None, faces, 2.5)
     assert len({p.bottom for p in placed[:3]}) == 1 and placed[3].bottom == c.caption_bottom
     assert not any(p.violations for p in placed)
+
+
+def test_animated_ass_keeps_the_layout_and_highlights_the_spoken_word(tmp_path):
+    from tools.video.caption_layout import build_ass_animated, remotion_props
+    doc = _doc_for([["louco pra ver"], ["carro"]])
+    words = [[{"word": "louco", "start": 0.0, "end": 0.3}, {"word": "pra", "start": 0.3, "end": 0.5},
+              {"word": "ver", "start": 0.5, "end": 0.9}], [{"word": "carro", "start": 1.0, "end": 1.9}]]
+    ass = build_ass_animated(doc, remotion_props(doc, words, "v.mp4", "f.otf", 30, 2.0))
+    ev = [x for x in ass.splitlines() if x.startswith("Dialogue:")]
+    assert len(ev) == 2 and all(x.split(",")[7] == "480" for x in ev)
+    assert "\\t(300,301,\\1c&H00D4FF&)" in ev[0] and "\\t(500,501,\\1c&HFFFFFF&)" in ev[0]
+    assert "\\fscx108" in ev[1] and "\\fscx108" not in ev[0]   # only a single word bounces
+    # real pixels: the word on screen is yellow, and inside its box
+    (tmp_path / "a.ass").write_text(ass, encoding="utf-8")
+    out = tmp_path / "f.png"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=black:s=1080x1920:d=2:r=30", "-vf",
+                    f"ass={tmp_path / 'a.ass'}", "-ss", "1.5", "-frames:v", "1", str(out)], check=True)
+    from PIL import Image
+    im = Image.open(out).convert("RGB")
+    x0, y0, x1, y1 = im.getbbox()
+    assert 1340 <= y0 and y1 <= 1445
+    assert any(r > 230 and 190 < g < 230 and b < 60 for r, g, b in im.crop((x0, y0, x1, y1)).getdata())
+
+
+def test_animated_ass_without_animation_only_changes_colour():
+    from tools.video.caption_layout import build_ass_animated, remotion_props
+    doc = _doc_for([["carro"]])
+    ass = build_ass_animated(doc, remotion_props(doc, [[{"word": "carro", "start": 0, "end": 0.9}]], "v.mp4", "f.otf",
+                                                 30, 1.0, {"animate": False}))
+    assert "fscx" not in ass.split("[Events]")[1] and "fad" not in ass and "&H00D4FF&" in ass

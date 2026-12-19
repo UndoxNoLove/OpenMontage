@@ -486,6 +486,59 @@ def remotion_props(doc: dict, cue_words: list[list[dict]], video_file: str, font
     }
 
 
+def build_ass_animated(doc: dict, props: dict) -> str:
+    """The same animated captions as LayoutCaptionVideo, as ASS: FFmpeg/libass draws them anywhere, no browser.
+
+    ``props`` comes from remotion_props, so size, lines, position, word times and pop limits are the
+    layout's. Each cue fades and grows in; the spoken word takes the highlight colour. The bounce scales
+    a cue only when it is a single word: scaling one word inside a line would push its neighbours.
+    """
+    c = doc["contract"]
+    white = _ass_color(props["color"], "&H00FFFFFF")
+    hot = _ass_color(props["highlightColor"], "&H0000D4FF")
+    inline = lambda col: f"&H{col[4:]}&"  # noqa: E731 - override tags take BBGGRR
+    head = (
+        "[Script Info]\nScriptType: v4.00+\n"
+        f"PlayResX: {c['width']}\nPlayResY: {c['height']}\n"
+        "WrapStyle: 2\nScaledBorderAndShadow: yes\n\n"
+        "[V4+ Styles]\n"
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, "
+        "Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, "
+        "MarginR, MarginV, Encoding\n"
+        f"Style: Caption,{doc['font']['family']},{c['font_default']},{white},&H000000FF,"
+        f"{_ass_color(props['outlineColor'], '&H00000000')},&H80000000,-1,0,0,0,100,100,0,0,"
+        f"1,{c['outline']},0,2,{c['safe_left']},{c['safe_right']},{c['height'] - c['caption_bottom']},1\n\n"
+        "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+    )
+    events = []
+    for cue in props["cues"]:
+        start, end = cue["startMs"], cue["endMs"]
+        single = sum(len(line) for line in cue["lines"]) == 1
+        tags = f"\\fs{cue['lineHeightPx']}"
+        if props.get("animate", True):
+            tags += "\\fad(50,0)"
+            if single:
+                top = round(100 * cue["pop"])
+                tags += f"\\fscx86\\fscy86\\t(0,80,\\fscx{top}\\fscy{top})\\t(80,170,\\fscx100\\fscy100)"
+            else:
+                tags += "\\fscx94\\fscy94\\t(0,90,\\fscx100\\fscy100)"
+        lines = []
+        for line in cue["lines"]:
+            words = []
+            for w in line:
+                a, b = max(0, w["startMs"] - start), w["endMs"] - start
+                t = f"\\1c{inline(hot if a == 0 else white)}"
+                if a > 0:
+                    t += f"\\t({a},{a + 1},\\1c{inline(hot)})"
+                if b < end - start:
+                    t += f"\\t({b},{b + 1},\\1c{inline(white)})"
+                words.append(f"{{{t}}}{_esc(w['word'])}")
+            lines.append(" ".join(words))
+        events.append(f"Dialogue: 0,{_ts(start / 1000)},{_ts(end / 1000)},Caption,,0,0,"
+                      f"{c['height'] - cue['bottom']},,{{{tags}}}" + "\\N".join(lines))
+    return head + "\n".join(events) + "\n"
+
+
 # ---------------------------------------------------------------------------
 # Visual preflight
 # ---------------------------------------------------------------------------
